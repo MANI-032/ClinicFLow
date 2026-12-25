@@ -1,0 +1,22 @@
+import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
+import { WhatsAppAlertPanel } from './components/whatsapp/WhatsAppAlertPanel';
+import { WhatsAppAlertProvider } from './context/WhatsAppAlertContext';
+import { AdminPage } from './pages/AdminPage';
+import { BookingPage } from './pages/BookingPage';
+
+export function App() {
+  return (
+    <WhatsAppAlertProvider>
+      <BrowserRouter>
+        <Routes>
+          <Route path="/" element={<BookingPage />} />
+          <Route path="/admin" element={<AdminPage />} />
+          <Route path="*" element={<Navigate to="/" replace />} />
+        </Routes>
+        <WhatsAppAlertPanel />
+      </BrowserRouter>
+    </WhatsAppAlertProvider>
+  );
+}
+
+export default App;
