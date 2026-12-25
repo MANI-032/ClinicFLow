@@ -48,6 +48,7 @@ export const DEFAULT_CLINIC_SETTINGS: ClinicSettings = {
   city: 'Bengaluru',
   phoneDisplay: '+91 98450 24190',
   whatsappNumber: '919845024190',
+  whatsappSenderName: 'Aurelia Dental Studio',
   doctorName: 'Dr. Priya Sharma',
   slotIntervalMinutes: 30,
   adminPin: '1234',

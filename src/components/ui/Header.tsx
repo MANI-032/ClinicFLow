@@ -4,6 +4,7 @@ import {
   Calculator,
   CalendarPlus,
   Menu,
+  QrCode,
   Radar,
   Tv,
   Users,
@@ -153,11 +154,11 @@ export function Header({ clinicName, city }: HeaderProps) {
       {/* Mobile Dropdown Menu */}
       {mobileMenuOpen && (
         <div className="border-t border-white/10 bg-[#0D1422] px-4 py-3 md:hidden">
-          <div className="grid grid-cols-3 gap-2">
+          <div className="grid grid-cols-2 gap-2">
             <Link
               to="/roi"
               onClick={() => setMobileMenuOpen(false)}
-              className={`flex flex-col items-center gap-1 rounded-xl border p-2.5 text-[11px] font-semibold ${
+              className={`flex items-center justify-center gap-1.5 rounded-xl border p-2.5 text-xs font-semibold ${
                 isRoi
                   ? 'border-[#14B8A6] bg-[#14B8A6]/15 text-teal-200'
                   : 'border-white/10 bg-[#111827] text-[#CBD5E1]'
@@ -167,21 +168,29 @@ export function Header({ clinicName, city }: HeaderProps) {
               ROI Calc
             </Link>
             <Link
+              to="/checkin"
+              onClick={() => setMobileMenuOpen(false)}
+              className="flex items-center justify-center gap-1.5 rounded-xl border border-white/10 bg-[#111827] p-2.5 text-xs font-semibold text-[#CBD5E1]"
+            >
+              <QrCode className="h-4 w-4 text-[#14B8A6]" />
+              Check-In
+            </Link>
+            <Link
               to="/track"
               onClick={() => setMobileMenuOpen(false)}
-              className={`flex flex-col items-center gap-1 rounded-xl border p-2.5 text-[11px] font-semibold ${
+              className={`flex items-center justify-center gap-1.5 rounded-xl border p-2.5 text-xs font-semibold ${
                 isTrack
                   ? 'border-[#14B8A6] bg-[#14B8A6]/15 text-teal-200'
                   : 'border-white/10 bg-[#111827] text-[#CBD5E1]'
               }`}
             >
               <Radar className="h-4 w-4" />
-              Track
+              Track Token
             </Link>
             <Link
               to="/tv"
               onClick={() => setMobileMenuOpen(false)}
-              className={`flex flex-col items-center gap-1 rounded-xl border p-2.5 text-[11px] font-semibold ${
+              className={`flex items-center justify-center gap-1.5 rounded-xl border p-2.5 text-xs font-semibold ${
                 isTv
                   ? 'border-[#14B8A6] bg-[#14B8A6]/15 text-teal-200'
                   : 'border-white/10 bg-[#111827] text-[#CBD5E1]'

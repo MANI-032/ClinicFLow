@@ -1,13 +1,14 @@
-import { CalendarCheck2, Clock3, IndianRupee, Users } from 'lucide-react';
+import { CalendarCheck2, Clock3, IndianRupee, Star, Users } from 'lucide-react';
 import type { Appointment } from '../../types';
 import { formatInr } from '../../utils/currency';
 import { toLocalDateString } from '../../utils/date';
 
 interface KpiCardsProps {
   appointments: Appointment[];
+  reviewsCollectedToday?: number;
 }
 
-export function KpiCards({ appointments }: KpiCardsProps) {
+export function KpiCards({ appointments, reviewsCollectedToday = 0 }: KpiCardsProps) {
   const today = toLocalDateString();
 
   const todayAppointments = appointments.filter(
@@ -57,10 +58,18 @@ export function KpiCards({ appointments }: KpiCardsProps) {
       topAccent: 'from-emerald-500/80 via-emerald-400/50 to-transparent',
       iconBg: 'bg-emerald-500/15 text-emerald-400 border-emerald-500/25',
     },
+    {
+      label: 'Reviews Today',
+      value: String(reviewsCollectedToday),
+      helper: '5★ Google reviews collected',
+      icon: Star,
+      topAccent: 'from-yellow-400/80 via-amber-400/40 to-transparent',
+      iconBg: 'bg-yellow-500/15 text-yellow-300 border-yellow-500/25',
+    },
   ];
 
   return (
-    <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
+    <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5">
       {cards.map((card) => {
         const Icon = card.icon;
         return (

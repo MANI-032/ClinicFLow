@@ -135,3 +135,31 @@
   box-shadow: 0 0 0 3px rgba(20, 184, 166, 0.2);
   cursor: grab;
 }
+
+/* Clean print stylesheet exclusively for Desk QR Poster */
+@media print {
+  body * {
+    visibility: hidden !important;
+  }
+
+  #qr-desk-poster,
+  #qr-desk-poster * {
+    visibility: visible !important;
+  }
+
+  #qr-desk-poster {
+    position: fixed !important;
+    inset: 0 !important;
+    width: 100% !important;
+    height: auto !important;
+    background: #ffffff !important;
+    color: #090d16 !important;
+    border: none !important;
+    box-shadow: none !important;
+    padding: 40px !important;
+    display: flex !important;
+    flex-direction: column !important;
+    align-items: center !important;
+    justify-content: center !important;
+  }
+}

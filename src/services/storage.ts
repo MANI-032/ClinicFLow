@@ -10,6 +10,7 @@ import {
   SlotConflictError,
   type Appointment,
   type AppointmentStatus,
+  type AutopilotRules,
   type ClinicSettings,
   type CreateAppointmentInput,
   type DelayCascadeResult,
@@ -20,19 +21,28 @@ import {
   type WaitlistOffer,
   type WhatsAppAlert,
 } from '../types';
+import { formatInr } from '../utils/currency';
 import { formatDateReadable, formatTime12h, getRelativeDateTag } from '../utils/date';
 import { getDownstreamQueueAppointments, shiftTimeSlot } from '../utils/queue';
 import { findFirstAvailableDoctor, findSlotConflict } from '../utils/slots';
 
 const KEYS = {
-  appointments: 'clinicflow.v3.appointments',
-  services: 'clinicflow.v3.services',
-  settings: 'clinicflow.v3.settings',
-  doctors: 'clinicflow.v3.doctors',
-  waitlist: 'clinicflow.v3.waitlist',
-  offers: 'clinicflow.v3.offers',
-  alerts: 'clinicflow.v3.whatsapp_alerts',
+  appointments: 'clinicflow.v4.appointments',
+  services: 'clinicflow.v4.services',
+  settings: 'clinicflow.v4.settings',
+  doctors: 'clinicflow.v4.doctors',
+  waitlist: 'clinicflow.v4.waitlist',
+  offers: 'clinicflow.v4.offers',
+  alerts: 'clinicflow.v4.whatsapp_alerts',
+  autopilot: 'clinicflow.v4.autopilot',
+  reviewsCount: 'clinicflow.v4.reviews_today',
 } as const;
+
+export const DEFAULT_AUTOPILOT_RULES: AutopilotRules = {
+  autoRemind2h: true,
+  autoBackfillNoShows: true,
+  autoReviewAndRecall: true,
+};
 
 export interface ClinicStorageAdapter {
   // Doctors
@@ -53,6 +63,12 @@ export interface ClinicStorageAdapter {
   acceptWaitlistOffer(offerId: string): SlotRecoveryResult;
   addToWaitlist(input: Omit<WaitlistEntry, 'id' | 'status' | 'createdAt'>): WaitlistEntry;
 
+  // Autopilot & Reviews
+  getAutopilotRules(): AutopilotRules;
+  updateAutopilotRules(patch: Partial<AutopilotRules>): AutopilotRules;
+  getReviewsCollectedToday(): number;
+  simulateFiveStarReview(alertId: string): number;
+
   // Mock WhatsApp Alerts
   listWhatsAppAlerts(): WhatsAppAlert[];
   pushWhatsAppAlert(alert: Omit<WhatsAppAlert, 'id' | 'sentAt' | 'read'>): WhatsAppAlert;
@@ -64,12 +80,12 @@ export interface ClinicStorageAdapter {
   saveService(service: Omit<DentalService, 'id'> & { id?: string }): DentalService;
   deleteService(id: string): boolean;
 
-  // Settings
+  // Settings & White-Label
   getSettings(): ClinicSettings;
   updateSettings(patch: Partial<ClinicSettings>): ClinicSettings;
 
   // Maintenance / demo utilities
-  resetDemoData(): void;
+  resetDemoData(options?: { preserveBranding?: boolean }): void;
   exportSnapshotJson(): string;
 }
 
@@ -105,6 +121,16 @@ function firstName(fullName: string): string {
   return fullName.trim().split(/\s+/)[0] || fullName;
 }
 
+function getSixMonthRecallLabel(): string {
+  const dt = new Date();
+  dt.setMonth(dt.getMonth() + 6);
+  return dt.toLocaleDateString('en-IN', {
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric',
+  });
+}
+
 function sortAppointments(items: Appointment[]): Appointment[] {
   return [...items].sort((a, b) => {
     const dateDiff = b.date.localeCompare(a.date);
@@ -136,6 +162,17 @@ class LocalStorageClinicAdapter implements ClinicStorageAdapter {
     if (!window.localStorage.getItem(KEYS.alerts)) {
       safeWriteJson(KEYS.alerts, buildSeedWhatsAppAlerts());
     }
+    if (!window.localStorage.getItem(KEYS.autopilot)) {
+      safeWriteJson(KEYS.autopilot, DEFAULT_AUTOPILOT_RULES);
+    }
+    if (!window.localStorage.getItem(KEYS.reviewsCount)) {
+      safeWriteJson(KEYS.reviewsCount, 4);
+    }
+  }
+
+  private getSenderName(): string {
+    const settings = this.getSettings();
+    return settings.whatsappSenderName?.trim() || settings.clinicName;
   }
 
   listDoctors(): Doctor[] {
@@ -199,6 +236,8 @@ class LocalStorageClinicAdapter implements ClinicStorageAdapter {
     }
 
     const doctor = assignedDoctor ?? doctors[0];
+    const settings = this.getSettings();
+    const sender = this.getSenderName();
     const nowIso = new Date().toISOString();
     const source = input.source ?? 'online';
     const status: AppointmentStatus = input.status ?? 'waiting';
@@ -236,18 +275,20 @@ class LocalStorageClinicAdapter implements ClinicStorageAdapter {
         type: 'walk-in',
         appointmentId: appointment.id,
         bookingCode: appointment.bookingCode,
+        senderName: sender,
         recipientName: appointment.patientName,
         recipientPhone: appointment.patientPhone,
-        message: `Hi ${firstName(appointment.patientName)}, you're checked in as a walk-in (#${appointment.bookingCode}) with ${doctor.name} (${doctor.room}). Est. turn: ${formatTime12h(appointment.timeSlot)}.`,
+        message: `[${sender}] Hi ${firstName(appointment.patientName)}, you're checked in as a walk-in (#${appointment.bookingCode}) with ${doctor.name} (${doctor.room}). Est. turn: ${formatTime12h(appointment.timeSlot)}.`,
       });
     } else {
       this.appendAlert({
         type: 'booking',
         appointmentId: appointment.id,
         bookingCode: appointment.bookingCode,
+        senderName: sender,
         recipientName: appointment.patientName,
         recipientPhone: appointment.patientPhone,
-        message: `Hi ${firstName(appointment.patientName)}, your ${appointment.serviceName} (#${appointment.bookingCode}) with ${doctor.name} (${doctor.room}) is booked for ${whenText}.`,
+        message: `[${sender}] Hi ${firstName(appointment.patientName)}, your ${appointment.serviceName} (#${appointment.bookingCode}) with ${doctor.name} (${doctor.room}) at ${settings.clinicName} is booked for ${whenText}.`,
       });
     }
 
@@ -275,37 +316,57 @@ class LocalStorageClinicAdapter implements ClinicStorageAdapter {
     if (updatedRecord && previousStatus !== status) {
       safeWriteJson(KEYS.appointments, next);
       const record: Appointment = updatedRecord;
+      const autopilot = this.getAutopilotRules();
+      const sender = this.getSenderName();
 
       if (status === 'in-chair') {
         this.appendAlert({
           type: 'status',
           appointmentId: record.id,
           bookingCode: record.bookingCode,
+          senderName: sender,
           recipientName: record.patientName,
           recipientPhone: record.patientPhone,
-          message: `Hi ${firstName(record.patientName)}, ${record.doctorName} is ready for you now! Please proceed to ${record.room}.`,
+          message: `[${sender}] Hi ${firstName(record.patientName)}, ${record.doctorName} is ready for you now! Please proceed to ${record.room}.`,
         });
       } else if (status === 'confirmed') {
         this.appendAlert({
           type: 'status',
           appointmentId: record.id,
           bookingCode: record.bookingCode,
+          senderName: sender,
           recipientName: record.patientName,
           recipientPhone: record.patientPhone,
-          message: `Hi ${firstName(record.patientName)}, your slot (#${record.bookingCode}) with ${record.doctorName} (${record.room}) on ${formatDateReadable(record.date)} at ${formatTime12h(record.timeSlot)} is confirmed.`,
+          message: `[${sender}] Hi ${firstName(record.patientName)}, your slot (#${record.bookingCode}) with ${record.doctorName} (${record.room}) on ${formatDateReadable(record.date)} at ${formatTime12h(record.timeSlot)} is confirmed.`,
+        });
+      } else if (status === 'completed' && autopilot.autoReviewAndRecall) {
+        // Automated Post-Visit Summary + 5★ Google Review + 6-Month Recall
+        const recallDate = getSixMonthRecallLabel();
+        this.appendAlert({
+          type: 'review',
+          appointmentId: record.id,
+          bookingCode: record.bookingCode,
+          senderName: sender,
+          recipientName: record.patientName,
+          recipientPhone: record.patientPhone,
+          recallDateLabel: recallDate,
+          reviewSubmitted: false,
+          message: `[${sender}] Visit Summary (#${record.bookingCode})\nDoctor: ${record.doctorName} (${record.room})\nService: ${record.serviceName} · ${formatInr(record.priceInr)}\n\nHow was your visit? Tap below to leave a 5★ Google Review!\n\n6-Month Recall scheduled for ${recallDate}. We'll remind you automatically.`,
         });
       } else if (status === 'no-show' || status === 'cancelled') {
         this.appendAlert({
           type: 'status',
           appointmentId: record.id,
           bookingCode: record.bookingCode,
+          senderName: sender,
           recipientName: record.patientName,
           recipientPhone: record.patientPhone,
-          message: `Hi ${firstName(record.patientName)}, your ${formatTime12h(record.timeSlot)} slot with ${record.doctorName} was marked ${status === 'no-show' ? 'No-Show' : 'Cancelled'}. Reply anytime to rebook!`,
+          message: `[${sender}] Hi ${firstName(record.patientName)}, your ${formatTime12h(record.timeSlot)} slot with ${record.doctorName} was marked ${status === 'no-show' ? 'No-Show' : 'Cancelled'}. Reply anytime to rebook!`,
         });
 
-        // SMART BACKFILL ENGINE: Offer freed slot to top matching waitlisted patient
-        this.triggerWaitlistBackfill(record);
+        if (autopilot.autoBackfillNoShows) {
+          this.triggerWaitlistBackfill(record);
+        }
       }
 
       this.emitChange();
@@ -313,9 +374,6 @@ class LocalStorageClinicAdapter implements ClinicStorageAdapter {
     return updatedRecord;
   }
 
-  /**
-   * Patient-initiated "I'm Running Late" action from /track
-   */
   markPatientRunningLate(id: string, extraMinutes = 10): Appointment | null {
     this.ensureSeeded();
     const current = safeReadJson<Appointment[]>(KEYS.appointments) ?? [];
@@ -337,30 +395,28 @@ class LocalStorageClinicAdapter implements ClinicStorageAdapter {
     if (updated) {
       safeWriteJson(KEYS.appointments, next);
       const rec: Appointment = updated;
+      const sender = this.getSenderName();
       this.appendAlert({
         type: 'delay',
         appointmentId: rec.id,
         bookingCode: rec.bookingCode,
+        senderName: sender,
         recipientName: rec.patientName,
         recipientPhone: rec.patientPhone,
         delayDeltaMinutes: extraMinutes,
         previousTimeSlot: rec.originalTimeSlot,
         updatedTimeSlot: rec.timeSlot,
-        message: `Got it, ${firstName(rec.patientName)}! We pushed your ${rec.doctorName} (${rec.room}) check-in back +${extraMinutes} min to ${formatTime12h(rec.timeSlot)}.`,
+        message: `[${sender}] Got it, ${firstName(rec.patientName)}! We pushed your ${rec.doctorName} (${rec.room}) check-in back +${extraMinutes} min to ${formatTime12h(rec.timeSlot)}.`,
       });
       this.emitChange();
     }
     return updated;
   }
 
-  /**
-   * Smart Backfill Engine: finds best waitlisted patient for a freed slot & sends offer.
-   */
   private triggerWaitlistBackfill(freedAppt: Appointment): WaitlistOffer | null {
     const waitlist = safeReadJson<WaitlistEntry[]>(KEYS.waitlist) ?? [];
     const offers = safeReadJson<WaitlistOffer[]>(KEYS.offers) ?? [];
 
-    // Prefer exact doctor match first, then flexible ("any doctor")
     const candidate =
       waitlist.find((w) => w.status === 'waiting' && w.preferredDoctorId === freedAppt.doctorId) ??
       waitlist.find((w) => w.status === 'waiting' && !w.preferredDoctorId) ??
@@ -393,31 +449,25 @@ class LocalStorageClinicAdapter implements ClinicStorageAdapter {
     safeWriteJson(KEYS.waitlist, nextWaitlist);
     safeWriteJson(KEYS.offers, [offer, ...offers]);
 
+    const sender = this.getSenderName();
     this.appendAlert({
       type: 'backfill',
       waitlistOfferId: offer.id,
+      senderName: sender,
       recipientName: candidate.patientName,
       recipientPhone: candidate.patientPhone,
-      message: `Hi ${firstName(candidate.patientName)}, a ${formatTime12h(freedAppt.timeSlot)} slot with ${freedAppt.doctorName} (${freedAppt.room}) just opened up! Reply YES to claim it.`,
+      message: `[${sender}] Hi ${firstName(candidate.patientName)}, a ${formatTime12h(freedAppt.timeSlot)} slot with ${freedAppt.doctorName} (${freedAppt.room}) just opened up! Reply YES to claim it.`,
     });
 
     return offer;
   }
 
-  /**
-   * Simulates the waitlisted patient accepting the offered slot:
-   * inserts them directly into the freed slot, updates waitlist, and triggers recovery toast!
-   */
   acceptWaitlistOffer(offerId: string): SlotRecoveryResult {
     this.ensureSeeded();
     const offers = safeReadJson<WaitlistOffer[]>(KEYS.offers) ?? [];
     const offer = offers.find((o) => o.id === offerId);
-    if (!offer) {
-      throw new Error('Waitlist offer not found.');
-    }
-    if (offer.status === 'accepted') {
-      throw new Error('This slot offer was already accepted.');
-    }
+    if (!offer) throw new Error('Waitlist offer not found.');
+    if (offer.status === 'accepted') throw new Error('This slot offer was already accepted.');
 
     const appointments = safeReadJson<Appointment[]>(KEYS.appointments) ?? [];
     const waitlist = safeReadJson<WaitlistEntry[]>(KEYS.waitlist) ?? [];
@@ -456,13 +506,15 @@ class LocalStorageClinicAdapter implements ClinicStorageAdapter {
       waitlist.map((w) => (w.id === offer.waitlistEntryId ? { ...w, status: 'claimed' as const } : w))
     );
 
+    const sender = this.getSenderName();
     this.appendAlert({
       type: 'booking',
       appointmentId: recoveredAppt.id,
       bookingCode: recoveredAppt.bookingCode,
+      senderName: sender,
       recipientName: recoveredAppt.patientName,
       recipientPhone: recoveredAppt.patientPhone,
-      message: `Slot confirmed! Hi ${firstName(recoveredAppt.patientName)}, you've claimed the ${formatTime12h(recoveredAppt.timeSlot)} slot (#${recoveredAppt.bookingCode}) with ${recoveredAppt.doctorName} (${recoveredAppt.room}).`,
+      message: `[${sender}] Slot confirmed! Hi ${firstName(recoveredAppt.patientName)}, you've claimed the ${formatTime12h(recoveredAppt.timeSlot)} slot (#${recoveredAppt.bookingCode}) with ${recoveredAppt.doctorName} (${recoveredAppt.room}).`,
     });
 
     const result: SlotRecoveryResult = {
@@ -476,20 +528,15 @@ class LocalStorageClinicAdapter implements ClinicStorageAdapter {
     return result;
   }
 
-  /**
-   * Independent Per-Doctor Cascading Delay Engine:
-   * Only shifts downstream waiting appointments belonging to the SAME doctorId & date!
-   */
   applyCascadingDelay(anchorId: string, deltaMinutes: number): DelayCascadeResult {
     this.ensureSeeded();
     const current = safeReadJson<Appointment[]>(KEYS.appointments) ?? [];
     const anchor = current.find((a) => a.id === anchorId);
-    if (!anchor) {
-      throw new Error('Could not find the active appointment to delay.');
-    }
+    if (!anchor) throw new Error('Could not find the active appointment to delay.');
 
     const downstream = getDownstreamQueueAppointments(current, anchor);
     const downstreamIds = new Set(downstream.map((a) => a.id));
+    const sender = this.getSenderName();
     const nowIso = new Date().toISOString();
 
     const shiftedAppointments: Appointment[] = [];
@@ -525,12 +572,13 @@ class LocalStorageClinicAdapter implements ClinicStorageAdapter {
           type: 'delay',
           appointmentId: shifted.id,
           bookingCode: shifted.bookingCode,
+          senderName: sender,
           recipientName: shifted.patientName,
           recipientPhone: shifted.patientPhone,
           delayDeltaMinutes: deltaMinutes,
           previousTimeSlot: prevSlot,
           updatedTimeSlot: updatedSlot,
-          message: `Hi ${firstName(shifted.patientName)}, ${shifted.doctorName} (${shifted.room}) is running ${deltaMinutes} mins behind. Your updated slot is ${formatTime12h(updatedSlot)} (was ${formatTime12h(prevSlot)}).`,
+          message: `[${sender}] Hi ${firstName(shifted.patientName)}, ${shifted.doctorName} (${shifted.room}) is running ${deltaMinutes} mins behind. Your updated slot is ${formatTime12h(updatedSlot)} (was ${formatTime12h(prevSlot)}).`,
         });
         alertsSent.push(alert);
         return shifted;
@@ -558,6 +606,68 @@ class LocalStorageClinicAdapter implements ClinicStorageAdapter {
     safeWriteJson(KEYS.appointments, next);
     this.emitChange();
     return true;
+  }
+
+  getAutopilotRules(): AutopilotRules {
+    this.ensureSeeded();
+    return {
+      ...DEFAULT_AUTOPILOT_RULES,
+      ...(safeReadJson<AutopilotRules>(KEYS.autopilot) ?? {}),
+    };
+  }
+
+  updateAutopilotRules(patch: Partial<AutopilotRules>): AutopilotRules {
+    const next: AutopilotRules = {
+      ...this.getAutopilotRules(),
+      ...patch,
+    };
+    safeWriteJson(KEYS.autopilot, next);
+
+    // If Auto-Remind was just flipped ON, fire a demo reminder confirmation alert
+    if (patch.autoRemind2h === true) {
+      const nextWaiting = this.listAppointments().find((a) => a.status === 'waiting');
+      if (nextWaiting) {
+        const sender = this.getSenderName();
+        this.appendAlert({
+          type: 'reminder',
+          appointmentId: nextWaiting.id,
+          bookingCode: nextWaiting.bookingCode,
+          senderName: sender,
+          recipientName: nextWaiting.patientName,
+          recipientPhone: nextWaiting.patientPhone,
+          message: `[${sender}] 2h Auto-Reminder: Hi ${firstName(nextWaiting.patientName)}, reminder for your ${nextWaiting.serviceName} (#${nextWaiting.bookingCode}) with ${nextWaiting.doctorName} (${nextWaiting.room}) at ${formatTime12h(nextWaiting.timeSlot)}.`,
+        });
+      }
+    }
+
+    this.emitChange();
+    return next;
+  }
+
+  getReviewsCollectedToday(): number {
+    this.ensureSeeded();
+    const val = safeReadJson<number>(KEYS.reviewsCount);
+    return typeof val === 'number' && Number.isFinite(val) ? val : 4;
+  }
+
+  simulateFiveStarReview(alertId: string): number {
+    this.ensureSeeded();
+    const alerts = safeReadJson<WhatsAppAlert[]>(KEYS.alerts) ?? [];
+    let incremented = false;
+    const nextAlerts = alerts.map((a) => {
+      if (a.id !== alertId || a.reviewSubmitted) return a;
+      incremented = true;
+      return { ...a, reviewSubmitted: true };
+    });
+
+    const currentCount = this.getReviewsCollectedToday();
+    const nextCount = incremented ? currentCount + 1 : currentCount;
+    if (incremented) {
+      safeWriteJson(KEYS.alerts, nextAlerts);
+      safeWriteJson(KEYS.reviewsCount, nextCount);
+      this.emitChange();
+    }
+    return nextCount;
   }
 
   listWaitlist(): WaitlistEntry[] {
@@ -617,6 +727,7 @@ class LocalStorageClinicAdapter implements ClinicStorageAdapter {
     const existing = safeReadJson<WhatsAppAlert[]>(KEYS.alerts) ?? [];
     const alert: WhatsAppAlert = {
       ...input,
+      senderName: input.senderName ?? this.getSenderName(),
       id: generateId('wa'),
       sentAt: new Date().toISOString(),
       read: false,
@@ -673,6 +784,7 @@ class LocalStorageClinicAdapter implements ClinicStorageAdapter {
     return {
       ...DEFAULT_CLINIC_SETTINGS,
       ...stored,
+      whatsappSenderName: stored.whatsappSenderName || stored.clinicName || DEFAULT_CLINIC_SETTINGS.whatsappSenderName,
       workingHours: {
         ...DEFAULT_CLINIC_SETTINGS.workingHours,
         ...(stored.workingHours ?? {}),
@@ -694,14 +806,26 @@ class LocalStorageClinicAdapter implements ClinicStorageAdapter {
     return next;
   }
 
-  resetDemoData(): void {
-    safeWriteJson(KEYS.settings, DEFAULT_CLINIC_SETTINGS);
+  resetDemoData(options?: { preserveBranding?: boolean }): void {
+    const current = this.getSettings();
+    const nextSettings = options?.preserveBranding
+      ? {
+          ...DEFAULT_CLINIC_SETTINGS,
+          clinicName: current.clinicName,
+          city: current.city,
+          whatsappSenderName: current.whatsappSenderName,
+        }
+      : DEFAULT_CLINIC_SETTINGS;
+
+    safeWriteJson(KEYS.settings, nextSettings);
     safeWriteJson(KEYS.doctors, DEFAULT_DOCTORS);
     safeWriteJson(KEYS.services, DEFAULT_SERVICES);
     safeWriteJson(KEYS.appointments, buildSeedAppointments());
     safeWriteJson(KEYS.waitlist, buildSeedWaitlist());
     safeWriteJson(KEYS.offers, []);
     safeWriteJson(KEYS.alerts, buildSeedWhatsAppAlerts());
+    safeWriteJson(KEYS.autopilot, DEFAULT_AUTOPILOT_RULES);
+    safeWriteJson(KEYS.reviewsCount, 4);
     this.emitChange();
   }
 
@@ -710,6 +834,8 @@ class LocalStorageClinicAdapter implements ClinicStorageAdapter {
       {
         exportedAt: new Date().toISOString(),
         settings: this.getSettings(),
+        autopilot: this.getAutopilotRules(),
+        reviewsCollectedToday: this.getReviewsCollectedToday(),
         doctors: this.listDoctors(),
         services: this.listServices({ includeInactive: true }),
         appointments: this.listAppointments(),
@@ -729,9 +855,35 @@ class LocalStorageClinicAdapter implements ClinicStorageAdapter {
 
 export const clinicStorage: ClinicStorageAdapter = new LocalStorageClinicAdapter();
 
+/**
+ * Supports instant white-labeling via URL query params:
+ * e.g. `/?clinic=SmileCare+Dental&city=Hyderabad&sender=SmileCare`
+ */
+export function applyBrandingFromUrl(): void {
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const clinic = params.get('clinic')?.trim();
+    const city = params.get('city')?.trim();
+    const sender = params.get('sender')?.trim();
+    if (!clinic && !city && !sender) return;
+
+    const patch: Partial<ClinicSettings> = {};
+    if (clinic) {
+      patch.clinicName = clinic;
+      patch.whatsappSenderName = sender || clinic;
+    } else if (sender) {
+      patch.whatsappSenderName = sender;
+    }
+    if (city) patch.city = city;
+    clinicStorage.updateSettings(patch);
+  } catch {
+    // Ignore malformed URLs
+  }
+}
+
 export function subscribeToClinicData(callback: () => void): () => void {
   const onStorage = (event: StorageEvent) => {
-    if (!event.key || event.key.startsWith('clinicflow.v3.')) {
+    if (!event.key || event.key.startsWith('clinicflow.v4.')) {
       callback();
     }
   };

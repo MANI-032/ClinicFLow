@@ -95,7 +95,8 @@ export type WhatsAppAlertType =
   | 'delay'
   | 'status'
   | 'reminder'
-  | 'backfill';
+  | 'backfill'
+  | 'review';
 
 export interface WhatsAppAlert {
   id: string;
@@ -104,12 +105,15 @@ export interface WhatsAppAlert {
   bookingCode?: string;
   recipientName: string;
   recipientPhone: string;
+  senderName?: string;
   message: string;
   sentAt: string; // ISO string
   delayDeltaMinutes?: number;
   previousTimeSlot?: string;
   updatedTimeSlot?: string;
   waitlistOfferId?: string;
+  reviewSubmitted?: boolean;
+  recallDateLabel?: string;
   read: boolean;
 }
 
@@ -123,6 +127,12 @@ export interface WorkingDayConfig {
   breakEnd?: string; // HH:mm
 }
 
+export interface AutopilotRules {
+  autoRemind2h: boolean;
+  autoBackfillNoShows: boolean;
+  autoReviewAndRecall: boolean;
+}
+
 export interface ClinicSettings {
   clinicName: string;
   tagline: string;
@@ -130,6 +140,7 @@ export interface ClinicSettings {
   city: string;
   phoneDisplay: string;
   whatsappNumber: string; // Digits only with country code
+  whatsappSenderName: string;
   doctorName: string;
   slotIntervalMinutes: number;
   adminPin: string; // Demo PIN: '1234'

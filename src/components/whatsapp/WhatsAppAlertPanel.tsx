@@ -1,19 +1,21 @@
+import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   ArrowRight,
   Bell,
+  CalendarClock,
   CheckCheck,
   CheckCircle2,
   Clock,
   ExternalLink,
   Sparkles,
+  Star,
   Trash2,
   X,
 } from 'lucide-react';
-import { useEffect, useState } from 'react';
 import { useWhatsAppAlerts } from '../../context/WhatsAppAlertContext';
 import { clinicStorage, subscribeToClinicData } from '../../services/storage';
-import type { WaitlistOffer, WhatsAppAlertType } from '../../types';
+import type { ClinicSettings, WaitlistOffer, WhatsAppAlertType } from '../../types';
 import { formatInr } from '../../utils/currency';
 import { normalizeWhatsAppPhone } from '../../utils/whatsapp';
 import { WhatsAppIcon } from '../ui/Icons';
@@ -36,12 +38,16 @@ const TYPE_META: Record<WhatsAppAlertType, { label: string; cls: string }> = {
     cls: 'border-teal-400/30 bg-teal-500/20 text-teal-200',
   },
   reminder: {
-    label: 'Reminder',
-    cls: 'border-emerald-400/30 bg-emerald-500/20 text-emerald-200',
+    label: '2h Auto-Remind',
+    cls: 'border-cyan-400/30 bg-cyan-500/20 text-cyan-200',
   },
   backfill: {
     label: 'Waitlist Backfill',
     cls: 'border-emerald-400/45 bg-emerald-500/25 text-emerald-200',
+  },
+  review: {
+    label: 'Summary & Review',
+    cls: 'border-yellow-400/45 bg-yellow-500/20 text-yellow-200',
   },
 };
 
@@ -73,10 +79,12 @@ export function WhatsAppAlertPanel() {
   const [offers, setOffers] = useState<WaitlistOffer[]>(() =>
     clinicStorage.listWaitlistOffers()
   );
+  const [settings, setSettings] = useState<ClinicSettings>(() => clinicStorage.getSettings());
 
   useEffect(() => {
     return subscribeToClinicData(() => {
       setOffers(clinicStorage.listWaitlistOffers());
+      setSettings(clinicStorage.getSettings());
     });
   }, []);
 
@@ -84,8 +92,12 @@ export function WhatsAppAlertPanel() {
     try {
       clinicStorage.acceptWaitlistOffer(offerId);
     } catch {
-      // Offer already claimed
+      // Already claimed
     }
+  };
+
+  const handleSimulateReview = (alertId: string) => {
+    clinicStorage.simulateFiveStarReview(alertId);
   };
 
   const offerById = (id?: string) => (id ? offers.find((o) => o.id === id) : undefined);
@@ -142,8 +154,12 @@ export function WhatsAppAlertPanel() {
             <div className="min-w-0 flex-1">
               <div className="flex items-center justify-between gap-2">
                 <p className="truncate text-xs font-bold text-emerald-300">
-                  {latestToast.type === 'backfill' ? 'Backfill Offer Sent' : 'WhatsApp Sent'} ·{' '}
-                  {latestToast.recipientName}
+                  {latestToast.type === 'backfill'
+                    ? 'Backfill Offer Sent'
+                    : latestToast.type === 'review'
+                      ? 'Post-Visit Review Sent'
+                      : 'WhatsApp Sent'}{' '}
+                  · {latestToast.recipientName}
                 </p>
                 <button
                   type="button"
@@ -169,6 +185,16 @@ export function WhatsAppAlertPanel() {
                       Simulate Patient Accepts
                     </button>
                   )}
+                {latestToast.type === 'review' && !latestToast.reviewSubmitted && (
+                  <button
+                    type="button"
+                    onClick={() => handleSimulateReview(latestToast.id)}
+                    className="inline-flex items-center gap-1 rounded-lg bg-amber-400 px-2.5 py-1 text-[11px] font-bold text-[#090D16] hover:bg-amber-300"
+                  >
+                    <Star className="h-3 w-3 fill-current" />
+                    Simulate 5★ Review
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={openPanel}
@@ -208,10 +234,10 @@ export function WhatsAppAlertPanel() {
             </span>
             <div className="min-w-0">
               <h2 className="truncate text-sm font-bold text-[#F8FAFC]">
-                Live WhatsApp Preview
+                {settings.whatsappSenderName || settings.clinicName}
               </h2>
               <p className="truncate text-[11px] text-emerald-400">
-                Mock Business API · {alerts.length} message{alerts.length === 1 ? '' : 's'}
+                Live WhatsApp Preview · {alerts.length} message{alerts.length === 1 ? '' : 's'}
               </p>
             </div>
           </div>
@@ -240,8 +266,8 @@ export function WhatsAppAlertPanel() {
         </div>
 
         <div className="border-b border-white/[0.06] bg-[#0F1E25] px-4 py-2 text-[11px] text-[#94A3B8]">
-          Live demo feed — every booking, delay cascade, and waitlist backfill pushes an instant
-          patient preview here.
+          Sender: <strong className="text-[#E2E8F0]">{settings.whatsappSenderName || settings.clinicName}</strong>{' '}
+          — bookings, delays, backfill &amp; 5★ reviews fire live here.
         </div>
 
         <div className="flex-1 space-y-3 overflow-y-auto px-4 py-4">
@@ -252,7 +278,7 @@ export function WhatsAppAlertPanel() {
               </span>
               <p className="text-sm font-semibold text-[#E2E8F0]">No WhatsApp alerts yet</p>
               <p className="mt-1 text-xs text-[#64748B]">
-                Book a slot, trigger a delay, or mark a No-Show to watch alerts appear here.
+                Check in via QR, run the 20s Auto-Demo, or mark a visit Completed.
               </p>
             </div>
           ) : (
@@ -267,7 +293,9 @@ export function WhatsAppAlertPanel() {
                   className={`rounded-2xl rounded-tr-sm border p-3.5 shadow-sm ${
                     alert.type === 'backfill'
                       ? 'border-emerald-400/40 bg-[#053528]/80'
-                      : 'border-emerald-500/20 bg-[#005C4B]/45'
+                      : alert.type === 'review'
+                        ? 'border-yellow-400/35 bg-[#1D2419]/90'
+                        : 'border-emerald-500/20 bg-[#005C4B]/45'
                   }`}
                 >
                   <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
@@ -293,7 +321,38 @@ export function WhatsAppAlertPanel() {
                     </div>
                   )}
 
-                  <p className="text-[13px] leading-relaxed text-[#E9EDEF]">{alert.message}</p>
+                  <p className="whitespace-pre-line text-[13px] leading-relaxed text-[#E9EDEF]">
+                    {alert.message}
+                  </p>
+
+                  {/* Automated 6-Month Recall Badge */}
+                  {alert.type === 'review' && alert.recallDateLabel && (
+                    <div className="mt-2.5 inline-flex items-center gap-1.5 rounded-lg border border-teal-500/30 bg-teal-500/10 px-2.5 py-1 text-[10px] font-semibold text-teal-200 tabular-nums">
+                      <CalendarClock className="h-3.5 w-3.5" />
+                      <span>6-Mo Recall Queued: {alert.recallDateLabel}</span>
+                    </div>
+                  )}
+
+                  {/* Interactive 5★ Google Review Simulation */}
+                  {alert.type === 'review' && (
+                    <div className="mt-3">
+                      {!alert.reviewSubmitted ? (
+                        <button
+                          type="button"
+                          onClick={() => handleSimulateReview(alert.id)}
+                          className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-amber-400 px-3 py-2 text-xs font-bold text-[#090D16] transition-colors hover:bg-amber-300"
+                        >
+                          <Star className="h-4 w-4 fill-current" />
+                          <span>Simulate 5★ Review</span>
+                        </button>
+                      ) : (
+                        <span className="inline-flex items-center gap-1.5 rounded-lg border border-amber-400/35 bg-amber-400/15 px-2.5 py-1 text-[11px] font-semibold text-amber-200">
+                          <Star className="h-3.5 w-3.5 fill-amber-300 text-amber-300" />
+                          5★ Google Review Collected!
+                        </span>
+                      )}
+                    </div>
+                  )}
 
                   {/* Waitlist Backfill One-Click Acceptance Simulation */}
                   {alert.type === 'backfill' && offer && (

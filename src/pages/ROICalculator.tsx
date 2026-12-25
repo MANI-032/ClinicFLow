@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   ArrowRight,
@@ -14,7 +14,8 @@ import {
   TrendingUp,
 } from 'lucide-react';
 import { Header } from '../components/ui/Header';
-import { clinicStorage } from '../services/storage';
+import { clinicStorage, subscribeToClinicData } from '../services/storage';
+import type { ClinicSettings } from '../types';
 import { formatInr } from '../utils/currency';
 
 type PresetId = 'dental' | 'salon' | 'general';
@@ -185,7 +186,11 @@ function SliderControl({
 }
 
 export function ROICalculator() {
-  const settings = useMemo(() => clinicStorage.getSettings(), []);
+  const [settings, setSettings] = useState<ClinicSettings>(() => clinicStorage.getSettings());
+
+  useEffect(() => {
+    return subscribeToClinicData(() => setSettings(clinicStorage.getSettings()));
+  }, []);
 
   const [activePreset, setActivePreset] = useState<PresetId | null>('dental');
   const [daily, setDaily] = useState<number>(PRESETS[0].daily);
