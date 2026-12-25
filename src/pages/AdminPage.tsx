@@ -20,6 +20,9 @@ import type {
   AppointmentStatus,
   ClinicSettings,
   DentalService,
+  Doctor,
+  WaitlistEntry,
+  WaitlistOffer,
 } from '../types';
 import { toLocalDateString } from '../utils/date';
 
@@ -30,18 +33,26 @@ export function AdminPage() {
   const [activeTab, setActiveTab] = useState<AdminTab>('queue');
 
   const [settings, setSettings] = useState<ClinicSettings>(() => clinicStorage.getSettings());
+  const [doctors, setDoctors] = useState<Doctor[]>(() => clinicStorage.listDoctors());
   const [services, setServices] = useState<DentalService[]>(() =>
     clinicStorage.listServices({ includeInactive: true })
   );
   const [appointments, setAppointments] = useState<Appointment[]>(() =>
     clinicStorage.listAppointments()
   );
+  const [waitlist, setWaitlist] = useState<WaitlistEntry[]>(() => clinicStorage.listWaitlist());
+  const [offers, setOffers] = useState<WaitlistOffer[]>(() =>
+    clinicStorage.listWaitlistOffers()
+  );
 
   useEffect(() => {
     const refresh = () => {
       setSettings(clinicStorage.getSettings());
+      setDoctors(clinicStorage.listDoctors());
       setServices(clinicStorage.listServices({ includeInactive: true }));
       setAppointments(clinicStorage.listAppointments());
+      setWaitlist(clinicStorage.listWaitlist());
+      setOffers(clinicStorage.listWaitlistOffers());
     };
     return subscribeToClinicData(refresh);
   }, []);
@@ -59,18 +70,29 @@ export function AdminPage() {
     return {
       shiftedCount: result.shiftedAppointments.length,
       deltaMinutes: result.deltaMinutes,
+      doctorName: result.anchorAppointment.doctorName,
     };
+  };
+
+  const handleAcceptOffer = (offerId: string) => {
+    try {
+      clinicStorage.acceptWaitlistOffer(offerId);
+    } catch {
+      // Offer already claimed
+    }
   };
 
   const handleAddWalkIn = (payload: {
     patientName: string;
     patientPhone: string;
     serviceId: string;
+    doctorId: string;
     timeSlot: string;
     note: string;
   }) => {
     clinicStorage.createAppointment({
       serviceId: payload.serviceId,
+      doctorId: payload.doctorId,
       date: toLocalDateString(),
       timeSlot: payload.timeSlot,
       patientName: payload.patientName,
@@ -127,14 +149,14 @@ export function AdminPage() {
         <PinLogin clinicName={settings.clinicName} onSuccess={() => setUnlocked(true)} />
       ) : (
         <main className="mx-auto max-w-7xl px-4 pb-20 pt-6 sm:px-6 sm:pt-8">
-          {/* Top Heading + Utility Actions */}
           <div className="mb-6 flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
             <div>
               <h1 className="text-2xl font-bold tracking-tight text-[#F8FAFC] sm:text-3xl">
-                Reception &amp; Queue Dashboard
+                Multi-Doctor Queue Command
               </h1>
               <p className="mt-1 text-sm text-[#94A3B8]">
-                Manage online bookings, walk-ins, live delays, and WhatsApp alerts in real time.
+                Manage 3 specialist rooms, independent delays, waitlist backfill, and live WhatsApp
+                alerts.
               </p>
             </div>
 
@@ -151,7 +173,7 @@ export function AdminPage() {
                 type="button"
                 onClick={handleResetDemo}
                 className="cf-btn-ghost py-2 text-xs"
-                title="Restore pre-seeded demo queue, delays & WhatsApp alerts"
+                title="Restore all 3 rooms, waitlist & WhatsApp demo data"
               >
                 <RotateCcw className="h-3.5 w-3.5" />
                 <span>Reset Demo Data</span>
@@ -167,10 +189,8 @@ export function AdminPage() {
             </div>
           </div>
 
-          {/* KPI Cards */}
           <KpiCards appointments={appointments} />
 
-          {/* Tab Navigation */}
           <div
             role="tablist"
             aria-label="Dashboard sections"
@@ -238,14 +258,17 @@ export function AdminPage() {
             </button>
           </div>
 
-          {/* Active Tab Panel */}
           {activeTab === 'queue' && (
             <LiveQueueBoard
+              doctors={doctors}
               appointments={appointments}
               services={services.filter((s) => s.active)}
+              waitlist={waitlist}
+              offers={offers}
               settings={settings}
               onStatusChange={handleStatusChange}
               onApplyDelay={handleApplyDelay}
+              onAcceptOffer={handleAcceptOffer}
               onAddWalkIn={handleAddWalkIn}
             />
           )}

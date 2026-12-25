@@ -1,13 +1,20 @@
+import { Link } from 'react-router-dom';
 import {
+  ArrowRight,
   Bell,
   CheckCheck,
+  CheckCircle2,
   Clock,
   ExternalLink,
+  Sparkles,
   Trash2,
   X,
 } from 'lucide-react';
+import { useEffect, useState } from 'react';
 import { useWhatsAppAlerts } from '../../context/WhatsAppAlertContext';
-import type { WhatsAppAlertType } from '../../types';
+import { clinicStorage, subscribeToClinicData } from '../../services/storage';
+import type { WaitlistOffer, WhatsAppAlertType } from '../../types';
+import { formatInr } from '../../utils/currency';
 import { normalizeWhatsAppPhone } from '../../utils/whatsapp';
 import { WhatsAppIcon } from '../ui/Icons';
 
@@ -32,6 +39,10 @@ const TYPE_META: Record<WhatsAppAlertType, { label: string; cls: string }> = {
     label: 'Reminder',
     cls: 'border-emerald-400/30 bg-emerald-500/20 text-emerald-200',
   },
+  backfill: {
+    label: 'Waitlist Backfill',
+    cls: 'border-emerald-400/45 bg-emerald-500/25 text-emerald-200',
+  },
 };
 
 function formatAlertTime(iso: string): string {
@@ -51,16 +62,73 @@ export function WhatsAppAlertPanel() {
     alerts,
     isOpen,
     latestToast,
+    recoveryToast,
     openPanel,
     closePanel,
     dismissToast,
+    dismissRecoveryToast,
     clearAll,
   } = useWhatsAppAlerts();
 
+  const [offers, setOffers] = useState<WaitlistOffer[]>(() =>
+    clinicStorage.listWaitlistOffers()
+  );
+
+  useEffect(() => {
+    return subscribeToClinicData(() => {
+      setOffers(clinicStorage.listWaitlistOffers());
+    });
+  }, []);
+
+  const handleAcceptOffer = (offerId: string) => {
+    try {
+      clinicStorage.acceptWaitlistOffer(offerId);
+    } catch {
+      // Offer already claimed
+    }
+  };
+
+  const offerById = (id?: string) => (id ? offers.find((o) => o.id === id) : undefined);
+
   return (
     <>
+      {/* Slot Recovered Celebration Toast */}
+      {recoveryToast && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed left-1/2 top-20 z-[60] w-[calc(100%-2rem)] max-w-md -translate-x-1/2 overflow-hidden rounded-2xl border border-emerald-400/50 bg-[#052E22]/95 shadow-2xl shadow-emerald-950/70 backdrop-blur-md"
+        >
+          <div className="h-1 w-full bg-gradient-to-r from-[#10B981] via-[#34D399] to-[#14B8A6]" />
+          <div className="flex items-center justify-between gap-3 px-4 py-3">
+            <div className="flex items-center gap-3">
+              <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[#10B981] text-[#022C22]">
+                <Sparkles className="h-4 w-4" />
+              </span>
+              <div>
+                <p className="text-sm font-extrabold text-emerald-200 tabular-nums">
+                  Slot Recovered (+{formatInr(recoveryToast.recoveredInr)})
+                </p>
+                <p className="text-xs text-emerald-100/80">
+                  {recoveryToast.appointment.patientName} claimed{' '}
+                  {recoveryToast.appointment.room} · #{recoveryToast.appointment.bookingCode}
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={dismissRecoveryToast}
+              aria-label="Dismiss recovered toast"
+              className="rounded p-1 text-emerald-300/70 hover:text-white"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Subtle Live Toast when an alert fires while drawer is closed */}
-      {latestToast && !isOpen && (
+      {latestToast && !isOpen && !recoveryToast && (
         <div
           role="status"
           aria-live="polite"
@@ -74,7 +142,8 @@ export function WhatsAppAlertPanel() {
             <div className="min-w-0 flex-1">
               <div className="flex items-center justify-between gap-2">
                 <p className="truncate text-xs font-bold text-emerald-300">
-                  WhatsApp Sent · {latestToast.recipientName}
+                  {latestToast.type === 'backfill' ? 'Backfill Offer Sent' : 'WhatsApp Sent'} ·{' '}
+                  {latestToast.recipientName}
                 </p>
                 <button
                   type="button"
@@ -88,14 +157,27 @@ export function WhatsAppAlertPanel() {
               <p className="mt-1 line-clamp-2 text-xs leading-relaxed text-[#CBD5E1]">
                 {latestToast.message}
               </p>
-              <button
-                type="button"
-                onClick={openPanel}
-                className="mt-2 inline-flex items-center gap-1 text-[11px] font-semibold text-[#14B8A6] hover:text-teal-300"
-              >
-                <Bell className="h-3 w-3" />
-                Open Live WhatsApp Feed
-              </button>
+              <div className="mt-2 flex flex-wrap items-center gap-3">
+                {latestToast.waitlistOfferId &&
+                  offerById(latestToast.waitlistOfferId)?.status === 'pending' && (
+                    <button
+                      type="button"
+                      onClick={() => handleAcceptOffer(latestToast.waitlistOfferId!)}
+                      className="inline-flex items-center gap-1 rounded-lg bg-[#10B981] px-2.5 py-1 text-[11px] font-bold text-[#022C22] hover:bg-[#34D399]"
+                    >
+                      <CheckCircle2 className="h-3 w-3" />
+                      Simulate Patient Accepts
+                    </button>
+                  )}
+                <button
+                  type="button"
+                  onClick={openPanel}
+                  className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#14B8A6] hover:text-teal-300"
+                >
+                  <Bell className="h-3 w-3" />
+                  Open Feed
+                </button>
+              </div>
             </div>
           </div>
         </div>
@@ -114,11 +196,10 @@ export function WhatsAppAlertPanel() {
       <aside
         aria-label="Live WhatsApp Preview"
         aria-hidden={!isOpen}
-        className={`fixed inset-y-0 right-0 z-50 flex w-full max-w-[420px] flex-col border-l border-white/10 bg-[#0B141A] shadow-2xl transition-transform duration-300 ease-out ${
+        className={`fixed inset-y-0 right-0 z-50 flex w-full max-w-[430px] flex-col border-l border-white/10 bg-[#0B141A] shadow-2xl transition-transform duration-300 ease-out ${
           isOpen ? 'translate-x-0' : 'pointer-events-none translate-x-full'
         }`}
       >
-        {/* Drawer Header (Dark WhatsApp Business style) */}
         <div className="flex items-center justify-between gap-3 border-b border-white/10 bg-[#111B21] px-4 py-3.5">
           <div className="flex min-w-0 items-center gap-3">
             <span className="relative flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[#10B981] text-[#022C22]">
@@ -158,13 +239,11 @@ export function WhatsAppAlertPanel() {
           </div>
         </div>
 
-        {/* Info Banner */}
         <div className="border-b border-white/[0.06] bg-[#0F1E25] px-4 py-2 text-[11px] text-[#94A3B8]">
-          Demo mode — bookings, walk-ins, and delays fire instant preview messages here (no API key
-          required).
+          Live demo feed — every booking, delay cascade, and waitlist backfill pushes an instant
+          patient preview here.
         </div>
 
-        {/* Messages Feed */}
         <div className="flex-1 space-y-3 overflow-y-auto px-4 py-4">
           {alerts.length === 0 ? (
             <div className="flex h-full flex-col items-center justify-center px-6 text-center">
@@ -173,19 +252,23 @@ export function WhatsAppAlertPanel() {
               </span>
               <p className="text-sm font-semibold text-[#E2E8F0]">No WhatsApp alerts yet</p>
               <p className="mt-1 text-xs text-[#64748B]">
-                Book an appointment, add a walk-in, or click +15 min delay to watch live patient
-                alerts appear here.
+                Book a slot, trigger a delay, or mark a No-Show to watch alerts appear here.
               </p>
             </div>
           ) : (
             alerts.map((alert) => {
               const meta = TYPE_META[alert.type];
               const waUrl = `https://wa.me/${normalizeWhatsAppPhone(alert.recipientPhone)}?text=${encodeURIComponent(alert.message)}`;
+              const offer = offerById(alert.waitlistOfferId);
 
               return (
                 <article
                   key={alert.id}
-                  className="rounded-2xl rounded-tr-sm border border-emerald-500/20 bg-[#005C4B]/45 p-3.5 shadow-sm"
+                  className={`rounded-2xl rounded-tr-sm border p-3.5 shadow-sm ${
+                    alert.type === 'backfill'
+                      ? 'border-emerald-400/40 bg-[#053528]/80'
+                      : 'border-emerald-500/20 bg-[#005C4B]/45'
+                  }`}
                 >
                   <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
                     <div className="flex min-w-0 items-center gap-2">
@@ -212,16 +295,49 @@ export function WhatsAppAlertPanel() {
 
                   <p className="text-[13px] leading-relaxed text-[#E9EDEF]">{alert.message}</p>
 
-                  <div className="mt-2.5 flex items-center justify-between gap-2 border-t border-white/10 pt-2">
-                    <a
-                      href={waUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-300 hover:text-emerald-200"
-                    >
-                      <ExternalLink className="h-3 w-3" />
-                      Open in WhatsApp
-                    </a>
+                  {/* Waitlist Backfill One-Click Acceptance Simulation */}
+                  {alert.type === 'backfill' && offer && (
+                    <div className="mt-3">
+                      {offer.status === 'pending' ? (
+                        <button
+                          type="button"
+                          onClick={() => handleAcceptOffer(offer.id)}
+                          className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-[#10B981] px-3 py-2 text-xs font-bold text-[#022C22] transition-colors hover:bg-[#34D399]"
+                        >
+                          <CheckCircle2 className="h-4 w-4" />
+                          <span>Simulate Patient Accepts (+{formatInr(offer.priceInr)})</span>
+                        </button>
+                      ) : (
+                        <span className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/35 bg-emerald-500/15 px-2.5 py-1 text-[11px] font-semibold text-emerald-300">
+                          <CheckCircle2 className="h-3.5 w-3.5" />
+                          Accepted &amp; Slot Recovered!
+                        </span>
+                      )}
+                    </div>
+                  )}
+
+                  <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-white/10 pt-2">
+                    <div className="flex items-center gap-3">
+                      {alert.bookingCode && (
+                        <Link
+                          to={`/track?token=${alert.bookingCode}`}
+                          onClick={closePanel}
+                          className="inline-flex items-center gap-1 text-[11px] font-semibold text-teal-300 hover:text-teal-200"
+                        >
+                          <span>Track Live Status</span>
+                          <ArrowRight className="h-3 w-3" />
+                        </Link>
+                      )}
+                      <a
+                        href={waUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-300/80 hover:text-emerald-200"
+                      >
+                        <ExternalLink className="h-3 w-3" />
+                        wa.me
+                      </a>
+                    </div>
                     <span className="inline-flex items-center gap-1 text-[10px] text-[#94A3B8] tabular-nums">
                       {formatAlertTime(alert.sentAt)}
                       <CheckCheck className="h-3.5 w-3.5 text-cyan-400" />

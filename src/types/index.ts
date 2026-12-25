@@ -9,6 +9,17 @@ export type AppointmentStatus =
 
 export type AppointmentSource = 'online' | 'walk-in' | 'whatsapp';
 
+export interface Doctor {
+  id: string;
+  name: string;
+  shortName: string;
+  department: string;
+  room: string;
+  specialties: string[];
+  accentColor: 'teal' | 'indigo' | 'emerald';
+  defaultServiceIds: string[];
+}
+
 export interface DentalService {
   id: string;
   name: string;
@@ -27,6 +38,9 @@ export interface Appointment {
   serviceName: string;
   durationMinutes: number;
   priceInr: number;
+  doctorId: string;
+  doctorName: string;
+  room: string;
   date: string; // YYYY-MM-DD (local date)
   timeSlot: string; // HH:mm (24-hour format) — current estimated start time
   originalTimeSlot?: string; // HH:mm before any cascading delay shift
@@ -40,17 +54,54 @@ export interface Appointment {
   updatedAt: string; // ISO string
 }
 
+export type WaitlistStatus = 'waiting' | 'offered' | 'claimed';
+
+export interface WaitlistEntry {
+  id: string;
+  patientName: string;
+  patientPhone: string;
+  serviceId: string;
+  serviceName: string;
+  durationMinutes: number;
+  priceInr: number;
+  preferredDoctorId?: string; // undefined = any doctor
+  note?: string;
+  status: WaitlistStatus;
+  createdAt: string;
+}
+
+export interface WaitlistOffer {
+  id: string;
+  waitlistEntryId: string;
+  patientName: string;
+  patientPhone: string;
+  sourceAppointmentId: string;
+  freedDate: string;
+  freedTimeSlot: string;
+  doctorId: string;
+  doctorName: string;
+  room: string;
+  serviceId: string;
+  serviceName: string;
+  durationMinutes: number;
+  priceInr: number;
+  status: 'pending' | 'accepted' | 'expired';
+  createdAt: string;
+}
+
 export type WhatsAppAlertType =
   | 'booking'
   | 'walk-in'
   | 'delay'
   | 'status'
-  | 'reminder';
+  | 'reminder'
+  | 'backfill';
 
 export interface WhatsAppAlert {
   id: string;
   type: WhatsAppAlertType;
   appointmentId?: string;
+  bookingCode?: string;
   recipientName: string;
   recipientPhone: string;
   message: string;
@@ -58,6 +109,7 @@ export interface WhatsAppAlert {
   delayDeltaMinutes?: number;
   previousTimeSlot?: string;
   updatedTimeSlot?: string;
+  waitlistOfferId?: string;
   read: boolean;
 }
 
@@ -77,15 +129,16 @@ export interface ClinicSettings {
   address: string;
   city: string;
   phoneDisplay: string;
-  whatsappNumber: string; // Digits only with country code, e.g. 919820012345
+  whatsappNumber: string; // Digits only with country code
   doctorName: string;
-  slotIntervalMinutes: number; // e.g. 30
+  slotIntervalMinutes: number;
   adminPin: string; // Demo PIN: '1234'
   workingHours: Record<DayOfWeek, WorkingDayConfig>;
 }
 
 export interface CreateAppointmentInput {
   serviceId: string;
+  doctorId?: string; // undefined / 'any' resolves automatically
   date: string;
   timeSlot: string;
   patientName: string;
@@ -93,7 +146,7 @@ export interface CreateAppointmentInput {
   note?: string;
   source?: AppointmentSource;
   status?: AppointmentStatus;
-  skipConflictCheck?: boolean; // Used for instant walk-in queue insertion
+  skipConflictCheck?: boolean;
 }
 
 export interface DelayCascadeResult {
@@ -101,6 +154,12 @@ export interface DelayCascadeResult {
   shiftedAppointments: Appointment[];
   alertsSent: WhatsAppAlert[];
   deltaMinutes: number;
+}
+
+export interface SlotRecoveryResult {
+  appointment: Appointment;
+  offer: WaitlistOffer;
+  recoveredInr: number;
 }
 
 export class SlotConflictError extends Error {
@@ -123,4 +182,5 @@ export interface TimeSlotOption {
   label: string; // e.g. "10:30 AM"
   status: 'available' | 'booked' | 'past';
   reason?: string;
+  doctorId?: string;
 }

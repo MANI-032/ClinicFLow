@@ -1,18 +1,21 @@
 import { useState, type FormEvent } from 'react';
-import { Clock, FileText, Phone, User, UserPlus, X } from 'lucide-react';
-import type { DentalService } from '../../types';
+import { Clock, FileText, Phone, Stethoscope, User, UserPlus, X } from 'lucide-react';
+import type { DentalService, Doctor } from '../../types';
 import { formatDuration, formatInr } from '../../utils/currency';
 import { formatTime12h } from '../../utils/date';
 
 interface AddWalkInModalProps {
   isOpen: boolean;
   services: DentalService[];
+  doctors: Doctor[];
+  defaultDoctorId?: string;
   suggestedTime: string;
   onClose: () => void;
   onAdd: (payload: {
     patientName: string;
     patientPhone: string;
     serviceId: string;
+    doctorId: string;
     timeSlot: string;
     note: string;
   }) => void;
@@ -21,6 +24,8 @@ interface AddWalkInModalProps {
 export function AddWalkInModal({
   isOpen,
   services,
+  doctors,
+  defaultDoctorId,
   suggestedTime,
   onClose,
   onAdd,
@@ -28,6 +33,9 @@ export function AddWalkInModal({
   const [patientName, setPatientName] = useState('');
   const [patientPhone, setPatientPhone] = useState('');
   const [serviceId, setServiceId] = useState(() => services[0]?.id ?? '');
+  const [doctorId, setDoctorId] = useState(
+    () => (defaultDoctorId && defaultDoctorId !== 'all' ? defaultDoctorId : doctors[0]?.id ?? '')
+  );
   const [timeSlot, setTimeSlot] = useState(suggestedTime);
   const [note, setNote] = useState('');
   const [error, setError] = useState<string | null>(null);
@@ -36,6 +44,8 @@ export function AddWalkInModal({
 
   const activeServiceId =
     serviceId && services.some((s) => s.id === serviceId) ? serviceId : services[0]?.id ?? '';
+  const activeDoctorId =
+    doctorId && doctors.some((d) => d.id === doctorId) ? doctorId : doctors[0]?.id ?? '';
 
   const handleSubmit = (e: FormEvent) => {
     e.preventDefault();
@@ -48,15 +58,12 @@ export function AddWalkInModal({
       setError('Enter a valid 10-digit mobile / WhatsApp number.');
       return;
     }
-    if (!activeServiceId) {
-      setError('Select a service for this walk-in.');
-      return;
-    }
 
     onAdd({
       patientName: patientName.trim(),
       patientPhone: patientPhone.trim(),
       serviceId: activeServiceId,
+      doctorId: activeDoctorId,
       timeSlot: timeSlot || suggestedTime,
       note: note.trim(),
     });
@@ -94,7 +101,7 @@ export function AddWalkInModal({
                 Add Offline Walk-In
               </h2>
               <p className="text-xs text-[#94A3B8]">
-                Adds to today’s unified queue &amp; sends WhatsApp token.
+                Assigns straight to a room queue &amp; sends WhatsApp token.
               </p>
             </div>
           </div>
@@ -110,40 +117,60 @@ export function AddWalkInModal({
         </div>
 
         <form onSubmit={handleSubmit} className="space-y-4 p-5" noValidate>
-          <div>
-            <label className="mb-1 flex items-center gap-1.5 text-xs font-medium text-[#CBD5E1]">
-              <User className="h-3.5 w-3.5 text-[#14B8A6]" />
-              Patient Name *
-            </label>
-            <input
-              type="text"
-              autoFocus
-              placeholder="e.g., Vikram Singh"
-              value={patientName}
-              onChange={(e) => {
-                setPatientName(e.target.value);
-                if (error) setError(null);
-              }}
-              className="cf-input py-2.5"
-            />
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div>
+              <label className="mb-1 flex items-center gap-1.5 text-xs font-medium text-[#CBD5E1]">
+                <User className="h-3.5 w-3.5 text-[#14B8A6]" />
+                Patient Name *
+              </label>
+              <input
+                type="text"
+                autoFocus
+                placeholder="e.g., Meera Joshi"
+                value={patientName}
+                onChange={(e) => {
+                  setPatientName(e.target.value);
+                  if (error) setError(null);
+                }}
+                className="cf-input py-2.5"
+              />
+            </div>
+
+            <div>
+              <label className="mb-1 flex items-center gap-1.5 text-xs font-medium text-[#CBD5E1]">
+                <Phone className="h-3.5 w-3.5 text-[#14B8A6]" />
+                Mobile *
+              </label>
+              <input
+                type="tel"
+                inputMode="tel"
+                placeholder="9845110099"
+                value={patientPhone}
+                onChange={(e) => {
+                  setPatientPhone(e.target.value);
+                  if (error) setError(null);
+                }}
+                className="cf-input py-2.5 tabular-nums"
+              />
+            </div>
           </div>
 
           <div>
             <label className="mb-1 flex items-center gap-1.5 text-xs font-medium text-[#CBD5E1]">
-              <Phone className="h-3.5 w-3.5 text-[#14B8A6]" />
-              Mobile / WhatsApp *
+              <Stethoscope className="h-3.5 w-3.5 text-[#14B8A6]" />
+              Doctor &amp; Room *
             </label>
-            <input
-              type="tel"
-              inputMode="tel"
-              placeholder="e.g., 98765 43210"
-              value={patientPhone}
-              onChange={(e) => {
-                setPatientPhone(e.target.value);
-                if (error) setError(null);
-              }}
-              className="cf-input py-2.5 tabular-nums"
-            />
+            <select
+              value={activeDoctorId}
+              onChange={(e) => setDoctorId(e.target.value)}
+              className="cf-input py-2.5 text-xs sm:text-sm"
+            >
+              {doctors.map((d) => (
+                <option key={d.id} value={d.id} className="bg-[#0B1120]">
+                  {d.name} ({d.room} · {d.department})
+                </option>
+              ))}
+            </select>
           </div>
 
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
@@ -175,7 +202,7 @@ export function AddWalkInModal({
             </div>
           </div>
           <p className="-mt-2 text-[11px] text-[#64748B]">
-            Suggested next open turn: <span className="text-teal-300 tabular-nums">{formatTime12h(suggestedTime)}</span>
+            Suggested next turn: <span className="text-teal-300 tabular-nums">{formatTime12h(suggestedTime)}</span>
           </p>
 
           <div>
@@ -185,7 +212,7 @@ export function AddWalkInModal({
             </label>
             <input
               type="text"
-              placeholder="e.g., Sudden toothache, requested first slot"
+              placeholder="e.g., Walk-in sensitivity check"
               value={note}
               onChange={(e) => setNote(e.target.value)}
               className="cf-input py-2.5"

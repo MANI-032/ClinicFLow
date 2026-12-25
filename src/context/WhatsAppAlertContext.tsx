@@ -8,17 +8,19 @@ import {
   type ReactNode,
 } from 'react';
 import { clinicStorage, subscribeToClinicData } from '../services/storage';
-import type { WhatsAppAlert } from '../types';
+import type { SlotRecoveryResult, WhatsAppAlert } from '../types';
 
 interface WhatsAppContextValue {
   alerts: WhatsAppAlert[];
   unreadCount: number;
   isOpen: boolean;
   latestToast: WhatsAppAlert | null;
+  recoveryToast: SlotRecoveryResult | null;
   openPanel: () => void;
   closePanel: () => void;
   togglePanel: () => void;
   dismissToast: () => void;
+  dismissRecoveryToast: () => void;
   clearAll: () => void;
 }
 
@@ -30,6 +32,7 @@ export function WhatsAppAlertProvider({ children }: { children: ReactNode }) {
   );
   const [isOpen, setIsOpen] = useState(false);
   const [latestToast, setLatestToast] = useState<WhatsAppAlert | null>(null);
+  const [recoveryToast, setRecoveryToast] = useState<SlotRecoveryResult | null>(null);
 
   useEffect(() => {
     const sync = () => {
@@ -44,18 +47,32 @@ export function WhatsAppAlertProvider({ children }: { children: ReactNode }) {
       if (!custom.detail) return;
       setLatestToast(custom.detail);
     };
+    const handleRecovered = (event: Event) => {
+      const custom = event as CustomEvent<SlotRecoveryResult>;
+      if (!custom.detail) return;
+      setRecoveryToast(custom.detail);
+    };
     window.addEventListener('clinicflow:whatsapp-alert', handleNewAlert);
-    return () => window.removeEventListener('clinicflow:whatsapp-alert', handleNewAlert);
+    window.addEventListener('clinicflow:slot-recovered', handleRecovered);
+    return () => {
+      window.removeEventListener('clinicflow:whatsapp-alert', handleNewAlert);
+      window.removeEventListener('clinicflow:slot-recovered', handleRecovered);
+    };
   }, []);
 
-  // Auto-dismiss live toast after 4.5s
   useEffect(() => {
     if (!latestToast) return;
     const timer = window.setTimeout(() => {
       setLatestToast((prev) => (prev?.id === latestToast.id ? null : prev));
-    }, 4500);
+    }, 6500);
     return () => window.clearTimeout(timer);
   }, [latestToast]);
+
+  useEffect(() => {
+    if (!recoveryToast) return;
+    const timer = window.setTimeout(() => setRecoveryToast(null), 5500);
+    return () => window.clearTimeout(timer);
+  }, [recoveryToast]);
 
   const openPanel = useCallback(() => {
     setIsOpen(true);
@@ -63,22 +80,20 @@ export function WhatsAppAlertProvider({ children }: { children: ReactNode }) {
     clinicStorage.markAllAlertsRead();
   }, []);
 
-  const closePanel = useCallback(() => {
-    setIsOpen(false);
-  }, []);
+  const closePanel = useCallback(() => setIsOpen(false), []);
 
   const togglePanel = useCallback(() => {
-    setIsOpen((prev) => {
-      const next = !prev;
-      if (next) {
-        setLatestToast(null);
-        clinicStorage.markAllAlertsRead();
-      }
-      return next;
-    });
-  }, []);
+    if (!isOpen) {
+      setIsOpen(true);
+      setLatestToast(null);
+      clinicStorage.markAllAlertsRead();
+    } else {
+      setIsOpen(false);
+    }
+  }, [isOpen]);
 
   const dismissToast = useCallback(() => setLatestToast(null), []);
+  const dismissRecoveryToast = useCallback(() => setRecoveryToast(null), []);
   const clearAll = useCallback(() => clinicStorage.clearWhatsAppAlerts(), []);
 
   const unreadCount = useMemo(() => alerts.filter((a) => !a.read).length, [alerts]);
@@ -89,13 +104,27 @@ export function WhatsAppAlertProvider({ children }: { children: ReactNode }) {
       unreadCount,
       isOpen,
       latestToast,
+      recoveryToast,
       openPanel,
       closePanel,
       togglePanel,
       dismissToast,
+      dismissRecoveryToast,
       clearAll,
     }),
-    [alerts, unreadCount, isOpen, latestToast, openPanel, closePanel, togglePanel, dismissToast, clearAll]
+    [
+      alerts,
+      unreadCount,
+      isOpen,
+      latestToast,
+      recoveryToast,
+      openPanel,
+      closePanel,
+      togglePanel,
+      dismissToast,
+      dismissRecoveryToast,
+      clearAll,
+    ]
   );
 
   return <WhatsAppContext.Provider value={value}>{children}</WhatsAppContext.Provider>;

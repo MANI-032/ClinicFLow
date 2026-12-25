@@ -1,7 +1,9 @@
 import {
   buildSeedAppointments,
+  buildSeedWaitlist,
   buildSeedWhatsAppAlerts,
   DEFAULT_CLINIC_SETTINGS,
+  DEFAULT_DOCTORS,
   DEFAULT_SERVICES,
 } from '../data/seed';
 import {
@@ -12,34 +14,44 @@ import {
   type CreateAppointmentInput,
   type DelayCascadeResult,
   type DentalService,
+  type Doctor,
+  type SlotRecoveryResult,
+  type WaitlistEntry,
+  type WaitlistOffer,
   type WhatsAppAlert,
 } from '../types';
 import { formatDateReadable, formatTime12h, getRelativeDateTag } from '../utils/date';
 import { getDownstreamQueueAppointments, shiftTimeSlot } from '../utils/queue';
-import { findSlotConflict } from '../utils/slots';
+import { findFirstAvailableDoctor, findSlotConflict } from '../utils/slots';
 
-/**
- * Storage Keys used by the v1 localStorage adapter.
- */
 const KEYS = {
-  appointments: 'clinicflow.v2.appointments',
-  services: 'clinicflow.v2.services',
-  settings: 'clinicflow.v2.settings',
-  alerts: 'clinicflow.v2.whatsapp_alerts',
+  appointments: 'clinicflow.v3.appointments',
+  services: 'clinicflow.v3.services',
+  settings: 'clinicflow.v3.settings',
+  doctors: 'clinicflow.v3.doctors',
+  waitlist: 'clinicflow.v3.waitlist',
+  offers: 'clinicflow.v3.offers',
+  alerts: 'clinicflow.v3.whatsapp_alerts',
 } as const;
 
-/**
- * Clean repository contract so localStorage can be swapped for Supabase later
- * without changing any UI component code.
- */
 export interface ClinicStorageAdapter {
-  // Appointments & Queue
+  // Doctors
+  listDoctors(): Doctor[];
+
+  // Appointments & Multi-Doctor Queue
   listAppointments(): Appointment[];
-  getAppointmentsByDate(date: string): Appointment[];
+  getAppointmentByCode(bookingCode: string): Appointment | undefined;
   createAppointment(input: CreateAppointmentInput): Appointment;
   updateAppointmentStatus(id: string, status: AppointmentStatus): Appointment | null;
   deleteAppointment(id: string): boolean;
   applyCascadingDelay(anchorId: string, deltaMinutes: number): DelayCascadeResult;
+  markPatientRunningLate(id: string, extraMinutes?: number): Appointment | null;
+
+  // Priority Waitlist & Smart Backfill
+  listWaitlist(): WaitlistEntry[];
+  listWaitlistOffers(): WaitlistOffer[];
+  acceptWaitlistOffer(offerId: string): SlotRecoveryResult;
+  addToWaitlist(input: Omit<WaitlistEntry, 'id' | 'status' | 'createdAt'>): WaitlistEntry;
 
   // Mock WhatsApp Alerts
   listWhatsAppAlerts(): WhatsAppAlert[];
@@ -75,7 +87,7 @@ function safeWriteJson<T>(key: string, value: T): void {
   try {
     window.localStorage.setItem(key, JSON.stringify(value));
   } catch {
-    // Gracefully ignore storage quota errors in restricted browsing modes
+    // Gracefully ignore storage quota errors
   }
 }
 
@@ -106,15 +118,29 @@ class LocalStorageClinicAdapter implements ClinicStorageAdapter {
     if (!window.localStorage.getItem(KEYS.settings)) {
       safeWriteJson(KEYS.settings, DEFAULT_CLINIC_SETTINGS);
     }
+    if (!window.localStorage.getItem(KEYS.doctors)) {
+      safeWriteJson(KEYS.doctors, DEFAULT_DOCTORS);
+    }
     if (!window.localStorage.getItem(KEYS.services)) {
       safeWriteJson(KEYS.services, DEFAULT_SERVICES);
     }
     if (!window.localStorage.getItem(KEYS.appointments)) {
       safeWriteJson(KEYS.appointments, buildSeedAppointments());
     }
+    if (!window.localStorage.getItem(KEYS.waitlist)) {
+      safeWriteJson(KEYS.waitlist, buildSeedWaitlist());
+    }
+    if (!window.localStorage.getItem(KEYS.offers)) {
+      safeWriteJson(KEYS.offers, []);
+    }
     if (!window.localStorage.getItem(KEYS.alerts)) {
       safeWriteJson(KEYS.alerts, buildSeedWhatsAppAlerts());
     }
+  }
+
+  listDoctors(): Doctor[] {
+    this.ensureSeeded();
+    return safeReadJson<Doctor[]>(KEYS.doctors) ?? DEFAULT_DOCTORS;
   }
 
   listAppointments(): Appointment[] {
@@ -123,8 +149,9 @@ class LocalStorageClinicAdapter implements ClinicStorageAdapter {
     return sortAppointments(list);
   }
 
-  getAppointmentsByDate(date: string): Appointment[] {
-    return this.listAppointments().filter((a) => a.date === date);
+  getAppointmentByCode(bookingCode: string): Appointment | undefined {
+    const normalized = bookingCode.trim().toUpperCase();
+    return this.listAppointments().find((a) => a.bookingCode.toUpperCase() === normalized);
   }
 
   createAppointment(input: CreateAppointmentInput): Appointment {
@@ -135,29 +162,46 @@ class LocalStorageClinicAdapter implements ClinicStorageAdapter {
       throw new Error('Selected service could not be found. Please refresh and try again.');
     }
 
+    const doctors = this.listDoctors();
     const current = safeReadJson<Appointment[]>(KEYS.appointments) ?? [];
 
-    if (!input.skipConflictCheck) {
-      const conflict = findSlotConflict(
-        current,
-        input.date,
-        input.timeSlot,
-        service.durationMinutes
-      );
-
-      if (conflict) {
+    let assignedDoctor: Doctor | undefined;
+    if (input.doctorId && input.doctorId !== 'any') {
+      assignedDoctor = doctors.find((d) => d.id === input.doctorId);
+      if (assignedDoctor && !input.skipConflictCheck) {
+        const conflict = findSlotConflict(
+          current,
+          input.date,
+          input.timeSlot,
+          service.durationMinutes,
+          undefined,
+          assignedDoctor.id
+        );
+        if (conflict) {
+          throw new SlotConflictError(
+            input.date,
+            input.timeSlot,
+            `${assignedDoctor.shortName} is already booked at ${formatTime12h(input.timeSlot)} on ${formatDateReadable(input.date)}. Please pick another time or doctor.`
+          );
+        }
+      }
+    } else {
+      assignedDoctor = input.skipConflictCheck
+        ? doctors[0]
+        : findFirstAvailableDoctor(doctors, current, input.date, input.timeSlot, service.durationMinutes);
+      if (!assignedDoctor) {
         throw new SlotConflictError(
           input.date,
           input.timeSlot,
-          `Sorry, the ${formatTime12h(input.timeSlot)} slot on ${formatDateReadable(input.date)} is already reserved. Please select another available time.`
+          `All doctors are booked at ${formatTime12h(input.timeSlot)} on ${formatDateReadable(input.date)}. Please pick another time.`
         );
       }
     }
 
+    const doctor = assignedDoctor ?? doctors[0];
     const nowIso = new Date().toISOString();
     const source = input.source ?? 'online';
-    const status: AppointmentStatus =
-      input.status ?? (source === 'walk-in' ? 'waiting' : 'waiting');
+    const status: AppointmentStatus = input.status ?? 'waiting';
 
     const appointment: Appointment = {
       id: generateId('apt'),
@@ -166,6 +210,9 @@ class LocalStorageClinicAdapter implements ClinicStorageAdapter {
       serviceName: service.name,
       durationMinutes: service.durationMinutes,
       priceInr: service.priceInr,
+      doctorId: doctor.id,
+      doctorName: doctor.name,
+      room: doctor.room,
       date: input.date,
       timeSlot: input.timeSlot,
       patientName: input.patientName.trim(),
@@ -177,10 +224,8 @@ class LocalStorageClinicAdapter implements ClinicStorageAdapter {
       updatedAt: nowIso,
     };
 
-    const updated = [appointment, ...current];
-    safeWriteJson(KEYS.appointments, updated);
+    safeWriteJson(KEYS.appointments, [appointment, ...current]);
 
-    const settings = this.getSettings();
     const relTag = getRelativeDateTag(appointment.date);
     const whenText = relTag
       ? `${relTag.toLowerCase()} at ${formatTime12h(appointment.timeSlot)}`
@@ -190,17 +235,19 @@ class LocalStorageClinicAdapter implements ClinicStorageAdapter {
       this.appendAlert({
         type: 'walk-in',
         appointmentId: appointment.id,
+        bookingCode: appointment.bookingCode,
         recipientName: appointment.patientName,
         recipientPhone: appointment.patientPhone,
-        message: `Hi ${firstName(appointment.patientName)}, you're checked in as a walk-in (#${appointment.bookingCode}) for ${appointment.serviceName} at ${settings.clinicName}. Estimated turn: ${formatTime12h(appointment.timeSlot)}. We'll notify you if anything shifts!`,
+        message: `Hi ${firstName(appointment.patientName)}, you're checked in as a walk-in (#${appointment.bookingCode}) with ${doctor.name} (${doctor.room}). Est. turn: ${formatTime12h(appointment.timeSlot)}.`,
       });
     } else {
       this.appendAlert({
         type: 'booking',
         appointmentId: appointment.id,
+        bookingCode: appointment.bookingCode,
         recipientName: appointment.patientName,
         recipientPhone: appointment.patientPhone,
-        message: `Hi ${firstName(appointment.patientName)}, your ${appointment.serviceName} booking (#${appointment.bookingCode}) at ${settings.clinicName} is confirmed for ${whenText}. We'll send live updates if your slot shifts.`,
+        message: `Hi ${firstName(appointment.patientName)}, your ${appointment.serviceName} (#${appointment.bookingCode}) with ${doctor.name} (${doctor.room}) is booked for ${whenText}.`,
       });
     }
 
@@ -227,33 +274,38 @@ class LocalStorageClinicAdapter implements ClinicStorageAdapter {
 
     if (updatedRecord && previousStatus !== status) {
       safeWriteJson(KEYS.appointments, next);
-      const settings = this.getSettings();
       const record: Appointment = updatedRecord;
 
       if (status === 'in-chair') {
         this.appendAlert({
           type: 'status',
           appointmentId: record.id,
+          bookingCode: record.bookingCode,
           recipientName: record.patientName,
           recipientPhone: record.patientPhone,
-          message: `Hi ${firstName(record.patientName)}, ${settings.doctorName} is ready for you now! Please step into the clinic chair.`,
+          message: `Hi ${firstName(record.patientName)}, ${record.doctorName} is ready for you now! Please proceed to ${record.room}.`,
         });
       } else if (status === 'confirmed') {
         this.appendAlert({
           type: 'status',
           appointmentId: record.id,
+          bookingCode: record.bookingCode,
           recipientName: record.patientName,
           recipientPhone: record.patientPhone,
-          message: `Hi ${firstName(record.patientName)}, your slot for ${record.serviceName} on ${formatDateReadable(record.date)} at ${formatTime12h(record.timeSlot)} is confirmed. See you soon!`,
+          message: `Hi ${firstName(record.patientName)}, your slot (#${record.bookingCode}) with ${record.doctorName} (${record.room}) on ${formatDateReadable(record.date)} at ${formatTime12h(record.timeSlot)} is confirmed.`,
         });
-      } else if (status === 'no-show') {
+      } else if (status === 'no-show' || status === 'cancelled') {
         this.appendAlert({
           type: 'status',
           appointmentId: record.id,
+          bookingCode: record.bookingCode,
           recipientName: record.patientName,
           recipientPhone: record.patientPhone,
-          message: `Hi ${firstName(record.patientName)}, we missed you for your ${formatTime12h(record.timeSlot)} appointment at ${settings.clinicName}. Reply here anytime to rebook!`,
+          message: `Hi ${firstName(record.patientName)}, your ${formatTime12h(record.timeSlot)} slot with ${record.doctorName} was marked ${status === 'no-show' ? 'No-Show' : 'Cancelled'}. Reply anytime to rebook!`,
         });
+
+        // SMART BACKFILL ENGINE: Offer freed slot to top matching waitlisted patient
+        this.triggerWaitlistBackfill(record);
       }
 
       this.emitChange();
@@ -262,9 +314,171 @@ class LocalStorageClinicAdapter implements ClinicStorageAdapter {
   }
 
   /**
-   * Cascading Delay Engine:
-   * Shifts every downstream active appointment in the same day's queue forward by `deltaMinutes`,
-   * preserving `originalTimeSlot`, and automatically pushes individual WhatsApp delay alerts.
+   * Patient-initiated "I'm Running Late" action from /track
+   */
+  markPatientRunningLate(id: string, extraMinutes = 10): Appointment | null {
+    this.ensureSeeded();
+    const current = safeReadJson<Appointment[]>(KEYS.appointments) ?? [];
+    let updated: Appointment | null = null;
+    const next = current.map((item) => {
+      if (item.id !== id) return item;
+      const prev = item.timeSlot;
+      const shifted = shiftTimeSlot(item.timeSlot, extraMinutes);
+      updated = {
+        ...item,
+        originalTimeSlot: item.originalTimeSlot ?? prev,
+        timeSlot: shifted,
+        delayMinutes: (item.delayMinutes ?? 0) + extraMinutes,
+        updatedAt: new Date().toISOString(),
+      };
+      return updated;
+    });
+
+    if (updated) {
+      safeWriteJson(KEYS.appointments, next);
+      const rec: Appointment = updated;
+      this.appendAlert({
+        type: 'delay',
+        appointmentId: rec.id,
+        bookingCode: rec.bookingCode,
+        recipientName: rec.patientName,
+        recipientPhone: rec.patientPhone,
+        delayDeltaMinutes: extraMinutes,
+        previousTimeSlot: rec.originalTimeSlot,
+        updatedTimeSlot: rec.timeSlot,
+        message: `Got it, ${firstName(rec.patientName)}! We pushed your ${rec.doctorName} (${rec.room}) check-in back +${extraMinutes} min to ${formatTime12h(rec.timeSlot)}.`,
+      });
+      this.emitChange();
+    }
+    return updated;
+  }
+
+  /**
+   * Smart Backfill Engine: finds best waitlisted patient for a freed slot & sends offer.
+   */
+  private triggerWaitlistBackfill(freedAppt: Appointment): WaitlistOffer | null {
+    const waitlist = safeReadJson<WaitlistEntry[]>(KEYS.waitlist) ?? [];
+    const offers = safeReadJson<WaitlistOffer[]>(KEYS.offers) ?? [];
+
+    // Prefer exact doctor match first, then flexible ("any doctor")
+    const candidate =
+      waitlist.find((w) => w.status === 'waiting' && w.preferredDoctorId === freedAppt.doctorId) ??
+      waitlist.find((w) => w.status === 'waiting' && !w.preferredDoctorId) ??
+      waitlist.find((w) => w.status === 'waiting');
+
+    if (!candidate) return null;
+
+    const offer: WaitlistOffer = {
+      id: generateId('off'),
+      waitlistEntryId: candidate.id,
+      patientName: candidate.patientName,
+      patientPhone: candidate.patientPhone,
+      sourceAppointmentId: freedAppt.id,
+      freedDate: freedAppt.date,
+      freedTimeSlot: freedAppt.timeSlot,
+      doctorId: freedAppt.doctorId,
+      doctorName: freedAppt.doctorName,
+      room: freedAppt.room,
+      serviceId: candidate.serviceId,
+      serviceName: candidate.serviceName,
+      durationMinutes: candidate.durationMinutes,
+      priceInr: candidate.priceInr,
+      status: 'pending',
+      createdAt: new Date().toISOString(),
+    };
+
+    const nextWaitlist = waitlist.map((w) =>
+      w.id === candidate.id ? { ...w, status: 'offered' as const } : w
+    );
+    safeWriteJson(KEYS.waitlist, nextWaitlist);
+    safeWriteJson(KEYS.offers, [offer, ...offers]);
+
+    this.appendAlert({
+      type: 'backfill',
+      waitlistOfferId: offer.id,
+      recipientName: candidate.patientName,
+      recipientPhone: candidate.patientPhone,
+      message: `Hi ${firstName(candidate.patientName)}, a ${formatTime12h(freedAppt.timeSlot)} slot with ${freedAppt.doctorName} (${freedAppt.room}) just opened up! Reply YES to claim it.`,
+    });
+
+    return offer;
+  }
+
+  /**
+   * Simulates the waitlisted patient accepting the offered slot:
+   * inserts them directly into the freed slot, updates waitlist, and triggers recovery toast!
+   */
+  acceptWaitlistOffer(offerId: string): SlotRecoveryResult {
+    this.ensureSeeded();
+    const offers = safeReadJson<WaitlistOffer[]>(KEYS.offers) ?? [];
+    const offer = offers.find((o) => o.id === offerId);
+    if (!offer) {
+      throw new Error('Waitlist offer not found.');
+    }
+    if (offer.status === 'accepted') {
+      throw new Error('This slot offer was already accepted.');
+    }
+
+    const appointments = safeReadJson<Appointment[]>(KEYS.appointments) ?? [];
+    const waitlist = safeReadJson<WaitlistEntry[]>(KEYS.waitlist) ?? [];
+    const nowIso = new Date().toISOString();
+
+    const recoveredAppt: Appointment = {
+      id: generateId('apt'),
+      bookingCode: generateBookingCode(),
+      serviceId: offer.serviceId,
+      serviceName: offer.serviceName,
+      durationMinutes: offer.durationMinutes,
+      priceInr: offer.priceInr,
+      doctorId: offer.doctorId,
+      doctorName: offer.doctorName,
+      room: offer.room,
+      date: offer.freedDate,
+      timeSlot: offer.freedTimeSlot,
+      patientName: offer.patientName,
+      patientPhone: offer.patientPhone,
+      note: 'Backfilled from Priority Waitlist',
+      status: 'waiting',
+      source: 'whatsapp',
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+
+    const nextOffer: WaitlistOffer = { ...offer, status: 'accepted' };
+
+    safeWriteJson(KEYS.appointments, [recoveredAppt, ...appointments]);
+    safeWriteJson(
+      KEYS.offers,
+      offers.map((o) => (o.id === offerId ? nextOffer : o))
+    );
+    safeWriteJson(
+      KEYS.waitlist,
+      waitlist.map((w) => (w.id === offer.waitlistEntryId ? { ...w, status: 'claimed' as const } : w))
+    );
+
+    this.appendAlert({
+      type: 'booking',
+      appointmentId: recoveredAppt.id,
+      bookingCode: recoveredAppt.bookingCode,
+      recipientName: recoveredAppt.patientName,
+      recipientPhone: recoveredAppt.patientPhone,
+      message: `Slot confirmed! Hi ${firstName(recoveredAppt.patientName)}, you've claimed the ${formatTime12h(recoveredAppt.timeSlot)} slot (#${recoveredAppt.bookingCode}) with ${recoveredAppt.doctorName} (${recoveredAppt.room}).`,
+    });
+
+    const result: SlotRecoveryResult = {
+      appointment: recoveredAppt,
+      offer: nextOffer,
+      recoveredInr: offer.priceInr,
+    };
+
+    window.dispatchEvent(new CustomEvent('clinicflow:slot-recovered', { detail: result }));
+    this.emitChange();
+    return result;
+  }
+
+  /**
+   * Independent Per-Doctor Cascading Delay Engine:
+   * Only shifts downstream waiting appointments belonging to the SAME doctorId & date!
    */
   applyCascadingDelay(anchorId: string, deltaMinutes: number): DelayCascadeResult {
     this.ensureSeeded();
@@ -276,7 +490,6 @@ class LocalStorageClinicAdapter implements ClinicStorageAdapter {
 
     const downstream = getDownstreamQueueAppointments(current, anchor);
     const downstreamIds = new Set(downstream.map((a) => a.id));
-    const settings = this.getSettings();
     const nowIso = new Date().toISOString();
 
     const shiftedAppointments: Appointment[] = [];
@@ -285,10 +498,9 @@ class LocalStorageClinicAdapter implements ClinicStorageAdapter {
 
     const next = current.map((item) => {
       if (item.id === anchor.id) {
-        const nextDelay = (item.delayMinutes ?? 0) + deltaMinutes;
         updatedAnchor = {
           ...item,
-          delayMinutes: nextDelay,
+          delayMinutes: (item.delayMinutes ?? 0) + deltaMinutes,
           originalTimeSlot: item.originalTimeSlot ?? item.timeSlot,
           updatedAt: nowIso,
         };
@@ -312,15 +524,15 @@ class LocalStorageClinicAdapter implements ClinicStorageAdapter {
         const alert = this.appendAlert({
           type: 'delay',
           appointmentId: shifted.id,
+          bookingCode: shifted.bookingCode,
           recipientName: shifted.patientName,
           recipientPhone: shifted.patientPhone,
           delayDeltaMinutes: deltaMinutes,
           previousTimeSlot: prevSlot,
           updatedTimeSlot: updatedSlot,
-          message: `Hi ${firstName(shifted.patientName)}, ${settings.doctorName} is running ${deltaMinutes} mins behind schedule. Your updated slot is ${formatTime12h(updatedSlot)} (was ${formatTime12h(prevSlot)}). Thanks for your patience!`,
+          message: `Hi ${firstName(shifted.patientName)}, ${shifted.doctorName} (${shifted.room}) is running ${deltaMinutes} mins behind. Your updated slot is ${formatTime12h(updatedSlot)} (was ${formatTime12h(prevSlot)}).`,
         });
         alertsSent.push(alert);
-
         return shifted;
       }
 
@@ -346,6 +558,30 @@ class LocalStorageClinicAdapter implements ClinicStorageAdapter {
     safeWriteJson(KEYS.appointments, next);
     this.emitChange();
     return true;
+  }
+
+  listWaitlist(): WaitlistEntry[] {
+    this.ensureSeeded();
+    return safeReadJson<WaitlistEntry[]>(KEYS.waitlist) ?? [];
+  }
+
+  listWaitlistOffers(): WaitlistOffer[] {
+    this.ensureSeeded();
+    return safeReadJson<WaitlistOffer[]>(KEYS.offers) ?? [];
+  }
+
+  addToWaitlist(input: Omit<WaitlistEntry, 'id' | 'status' | 'createdAt'>): WaitlistEntry {
+    this.ensureSeeded();
+    const list = safeReadJson<WaitlistEntry[]>(KEYS.waitlist) ?? [];
+    const entry: WaitlistEntry = {
+      ...input,
+      id: generateId('wl'),
+      status: 'waiting',
+      createdAt: new Date().toISOString(),
+    };
+    safeWriteJson(KEYS.waitlist, [entry, ...list]);
+    this.emitChange();
+    return entry;
   }
 
   listWhatsAppAlerts(): WhatsAppAlert[] {
@@ -385,7 +621,6 @@ class LocalStorageClinicAdapter implements ClinicStorageAdapter {
       sentAt: new Date().toISOString(),
       read: false,
     };
-    // Keep most recent 60 alerts so localStorage stays lightweight
     safeWriteJson(KEYS.alerts, [alert, ...existing].slice(0, 60));
     window.dispatchEvent(new CustomEvent('clinicflow:whatsapp-alert', { detail: alert }));
     return alert;
@@ -461,8 +696,11 @@ class LocalStorageClinicAdapter implements ClinicStorageAdapter {
 
   resetDemoData(): void {
     safeWriteJson(KEYS.settings, DEFAULT_CLINIC_SETTINGS);
+    safeWriteJson(KEYS.doctors, DEFAULT_DOCTORS);
     safeWriteJson(KEYS.services, DEFAULT_SERVICES);
     safeWriteJson(KEYS.appointments, buildSeedAppointments());
+    safeWriteJson(KEYS.waitlist, buildSeedWaitlist());
+    safeWriteJson(KEYS.offers, []);
     safeWriteJson(KEYS.alerts, buildSeedWhatsAppAlerts());
     this.emitChange();
   }
@@ -472,8 +710,11 @@ class LocalStorageClinicAdapter implements ClinicStorageAdapter {
       {
         exportedAt: new Date().toISOString(),
         settings: this.getSettings(),
+        doctors: this.listDoctors(),
         services: this.listServices({ includeInactive: true }),
         appointments: this.listAppointments(),
+        waitlist: this.listWaitlist(),
+        waitlistOffers: this.listWaitlistOffers(),
         whatsappAlerts: this.listWhatsAppAlerts(),
       },
       null,
@@ -488,12 +729,9 @@ class LocalStorageClinicAdapter implements ClinicStorageAdapter {
 
 export const clinicStorage: ClinicStorageAdapter = new LocalStorageClinicAdapter();
 
-/**
- * Subscribe to both same-tab mutations and cross-tab localStorage updates.
- */
 export function subscribeToClinicData(callback: () => void): () => void {
   const onStorage = (event: StorageEvent) => {
-    if (!event.key || event.key.startsWith('clinicflow.v2.')) {
+    if (!event.key || event.key.startsWith('clinicflow.v3.')) {
       callback();
     }
   };

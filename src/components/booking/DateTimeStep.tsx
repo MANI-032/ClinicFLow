@@ -6,8 +6,10 @@ import {
   Calendar,
   CalendarOff,
   Clock,
+  Stethoscope,
+  Users,
 } from 'lucide-react';
-import type { Appointment, ClinicSettings, DentalService } from '../../types';
+import type { Appointment, ClinicSettings, DentalService, Doctor } from '../../types';
 import { formatDuration, formatInr } from '../../utils/currency';
 import {
   addDaysToDateString,
@@ -20,11 +22,14 @@ import { generateTimeSlots } from '../../utils/slots';
 
 interface DateTimeStepProps {
   service: DentalService;
+  doctors: Doctor[];
+  selectedDoctorId: string; // 'any' or doctor.id
   selectedDate: string;
   selectedSlot: string | null;
   appointments: Appointment[];
   settings: ClinicSettings;
   conflictError: string | null;
+  onDoctorChange: (doctorId: string) => void;
   onDateChange: (date: string) => void;
   onSlotChange: (slot: string) => void;
   onBack: () => void;
@@ -33,11 +38,14 @@ interface DateTimeStepProps {
 
 export function DateTimeStep({
   service,
+  doctors,
+  selectedDoctorId,
   selectedDate,
   selectedSlot,
   appointments,
   settings,
   conflictError,
+  onDoctorChange,
   onDateChange,
   onSlotChange,
   onBack,
@@ -52,8 +60,16 @@ export function DateTimeStep({
   );
 
   const slots = useMemo(
-    () => generateTimeSlots(selectedDate, service, appointments, settings),
-    [selectedDate, service, appointments, settings]
+    () =>
+      generateTimeSlots(
+        selectedDate,
+        service,
+        appointments,
+        settings,
+        doctors,
+        selectedDoctorId
+      ),
+    [selectedDate, service, appointments, settings, doctors, selectedDoctorId]
   );
 
   const availableCount = slots.filter((s) => s.status === 'available').length;
@@ -64,10 +80,10 @@ export function DateTimeStep({
       <div className="mb-5 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div>
           <h2 id="step-datetime-heading" className="text-lg font-bold text-[#F8FAFC] sm:text-xl">
-            Pick a date &amp; time slot
+            Choose doctor, date &amp; time slot
           </h2>
           <p className="text-sm text-[#94A3B8]">
-            Already reserved slots are automatically blocked to prevent double booking.
+            Each room has its own independent live schedule to prevent double booking.
           </p>
         </div>
 
@@ -96,6 +112,57 @@ export function DateTimeStep({
           </div>
         </div>
       )}
+
+      {/* Doctor / Department Picker */}
+      <div className="cf-panel mb-5 p-4 sm:p-5">
+        <label className="mb-3 flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-[#94A3B8]">
+          <Stethoscope className="h-3.5 w-3.5 text-[#14B8A6]" />
+          <span>Select Department / Doctor</span>
+        </label>
+        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
+          <button
+            type="button"
+            onClick={() => onDoctorChange('any')}
+            aria-pressed={selectedDoctorId === 'any'}
+            className={`rounded-xl border p-3 text-left transition-all ${
+              selectedDoctorId === 'any'
+                ? 'border-[#14B8A6] bg-[#14B8A6]/12 shadow-teal-glow'
+                : 'border-white/10 bg-[#0B1120] hover:border-white/20 hover:bg-[#1A2333]'
+            }`}
+          >
+            <div className="flex items-center gap-2">
+              <Users className="h-4 w-4 text-[#14B8A6]" />
+              <span className="text-xs font-bold text-[#F8FAFC]">First Available</span>
+            </div>
+            <p className="mt-1 text-[11px] text-[#94A3B8]">Earliest open room</p>
+          </button>
+
+          {doctors.map((doc) => {
+            const isSelected = selectedDoctorId === doc.id;
+            return (
+              <button
+                key={doc.id}
+                type="button"
+                onClick={() => onDoctorChange(doc.id)}
+                aria-pressed={isSelected}
+                className={`rounded-xl border p-3 text-left transition-all ${
+                  isSelected
+                    ? 'border-[#14B8A6] bg-[#14B8A6]/12 shadow-teal-glow'
+                    : 'border-white/10 bg-[#0B1120] hover:border-white/20 hover:bg-[#1A2333]'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="truncate text-xs font-bold text-[#F8FAFC]">{doc.name}</span>
+                  <span className="shrink-0 rounded bg-white/[0.07] px-1.5 py-0.5 text-[10px] font-semibold text-teal-300">
+                    {doc.room}
+                  </span>
+                </div>
+                <p className="mt-1 truncate text-[11px] text-[#94A3B8]">{doc.department}</p>
+              </button>
+            );
+          })}
+        </div>
+      </div>
 
       <div className="cf-panel p-4 sm:p-6">
         {/* Quick Date Chips + Native Dark Date Picker */}
@@ -192,8 +259,7 @@ export function DateTimeStep({
                 Clinic is closed on this date
               </p>
               <p className="mt-1 max-w-sm text-xs text-[#94A3B8]">
-                Please choose another working day from the calendar above to see open appointment
-                slots.
+                Please choose another working day from the calendar above.
               </p>
             </div>
           ) : (
@@ -235,12 +301,6 @@ export function DateTimeStep({
                 );
               })}
             </div>
-          )}
-
-          {slots.length > 0 && availableCount === 0 && (
-            <p className="mt-4 rounded-xl border border-amber-500/25 bg-amber-500/10 px-4 py-3 text-xs text-amber-300">
-              All slots for this date are booked or have passed. Please pick another date.
-            </p>
           )}
         </div>
       </div>
