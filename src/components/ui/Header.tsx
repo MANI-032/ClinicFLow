@@ -1,5 +1,5 @@
 import { Link, useLocation } from 'react-router-dom';
-import { CalendarPlus, Users } from 'lucide-react';
+import { Calculator, CalendarPlus, Users } from 'lucide-react';
 import { useWhatsAppAlerts } from '../../context/WhatsAppAlertContext';
 import { ClinicLogoMark, WhatsAppIcon } from './Icons';
 
@@ -11,6 +11,8 @@ interface HeaderProps {
 export function Header({ clinicName, city }: HeaderProps) {
   const { pathname } = useLocation();
   const isAdmin = pathname.startsWith('/admin');
+  const isRoi = pathname.startsWith('/roi');
+  const isBook = !isAdmin && !isRoi;
   const { unreadCount, isOpen, togglePanel } = useWhatsAppAlerts();
 
   return (
@@ -41,12 +43,12 @@ export function Header({ clinicName, city }: HeaderProps) {
             <Link
               to="/"
               className={`inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-[11px] font-semibold transition-colors sm:gap-1.5 sm:px-3 sm:text-xs ${
-                !isAdmin
+                isBook
                   ? 'bg-[#14B8A6] text-[#042F2E]'
                   : 'text-[#94A3B8] hover:text-[#F8FAFC]'
               }`}
             >
-              <CalendarPlus className="h-3.5 w-3.5" />
+              <CalendarPlus className="h-3.5 w-3.5 shrink-0" />
               <span>Book</span>
             </Link>
             <Link
@@ -57,9 +59,21 @@ export function Header({ clinicName, city }: HeaderProps) {
                   : 'text-[#94A3B8] hover:text-[#F8FAFC]'
               }`}
             >
-              <Users className="h-3.5 w-3.5" />
+              <Users className="h-3.5 w-3.5 shrink-0" />
               <span className="hidden sm:inline">Live Queue</span>
               <span className="sm:hidden">Queue</span>
+            </Link>
+            <Link
+              to="/roi"
+              className={`inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-[11px] font-semibold transition-colors sm:gap-1.5 sm:px-3 sm:text-xs ${
+                isRoi
+                  ? 'bg-[#14B8A6] text-[#042F2E]'
+                  : 'text-[#94A3B8] hover:text-[#F8FAFC]'
+              }`}
+            >
+              <Calculator className="h-3.5 w-3.5 shrink-0" />
+              <span className="hidden sm:inline">ROI Calc</span>
+              <span className="sm:hidden">ROI</span>
             </Link>
           </div>
 
@@ -69,14 +83,14 @@ export function Header({ clinicName, city }: HeaderProps) {
             onClick={togglePanel}
             aria-label={`Open Live WhatsApp Preview (${unreadCount} unread)`}
             aria-expanded={isOpen}
-            className={`relative inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs font-semibold transition-all sm:px-3 sm:py-2 ${
+            className={`relative inline-flex items-center gap-1.5 rounded-xl border px-2 py-1.5 text-xs font-semibold transition-all sm:px-3 sm:py-2 ${
               isOpen
                 ? 'border-emerald-400 bg-[#10B981] text-[#022C22]'
                 : 'border-emerald-500/35 bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25'
             }`}
           >
             <WhatsAppIcon className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
-            <span className="hidden md:inline">WhatsApp</span>
+            <span className="hidden lg:inline">WhatsApp</span>
             {unreadCount > 0 && (
               <span className="inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-[#10B981] px-1 text-[10px] font-bold text-[#022C22] ring-2 ring-[#090D16] tabular-nums">
                 {unreadCount}

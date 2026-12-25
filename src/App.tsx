@@ -3,6 +3,7 @@ import { WhatsAppAlertPanel } from './components/whatsapp/WhatsAppAlertPanel';
 import { WhatsAppAlertProvider } from './context/WhatsAppAlertContext';
 import { AdminPage } from './pages/AdminPage';
 import { BookingPage } from './pages/BookingPage';
+import { ROICalculator } from './pages/ROICalculator';
 
 export function App() {
   return (
@@ -11,6 +12,7 @@ export function App() {
         <Routes>
           <Route path="/" element={<BookingPage />} />
           <Route path="/admin" element={<AdminPage />} />
+          <Route path="/roi" element={<ROICalculator />} />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
         <WhatsAppAlertPanel />
